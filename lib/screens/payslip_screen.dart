@@ -233,7 +233,16 @@ class _PayslipScreenState extends State<PayslipScreen> {
     );
   }
 
-  Future<void> _viewPayslipPdf(Map<String, dynamic> staff) async {
+  Future<void> _viewPayslipPdf(Map<String, dynamic> staff) =>
+      _handlePayslipPdf(staff, share: false);
+
+  Future<void> _sharePayslipPdf(Map<String, dynamic> staff) =>
+      _handlePayslipPdf(staff, share: true);
+
+  Future<void> _handlePayslipPdf(
+    Map<String, dynamic> staff, {
+    required bool share,
+  }) async {
     final token = context.read<AuthProvider>().token;
     if (token == null) return;
 
@@ -267,10 +276,15 @@ class _PayslipScreenState extends State<PayslipScreen> {
     try {
       final pdfBytes = await ApiService.downloadPayslipPdf(token, staffId, y, m);
       final filename = "Payslip_${staffName.replaceAll(' ', '_')}_${y}_${m.toString().padLeft(2, '0')}.pdf";
-      await Printing.layoutPdf(
-        name: filename,
-        onLayout: (format) async => Uint8List.fromList(pdfBytes),
-      );
+      final bytes = Uint8List.fromList(pdfBytes);
+      if (share) {
+        await Printing.sharePdf(bytes: bytes, filename: filename);
+      } else {
+        await Printing.layoutPdf(
+          name: filename,
+          onLayout: (format) async => bytes,
+        );
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -890,7 +904,21 @@ class _PayslipScreenState extends State<PayslipScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: () => _sharePayslipPdf(staff),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF000080),
+                    side: const BorderSide(color: Color(0xFF000080)),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    minimumSize: const Size(0, 36),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  child: const Icon(Icons.share, size: 18),
+                ),
+                const SizedBox(width: 8),
                 Expanded(
                   child: ElevatedButton.icon(
                     onPressed: () => _showRecordPaymentModal(staff),
