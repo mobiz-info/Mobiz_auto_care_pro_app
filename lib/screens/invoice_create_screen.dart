@@ -1840,6 +1840,10 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
         'customer_name': widget.customer['name'] ?? '',
         'customer_phone': widget.customer['phone'] ?? '',
         'customer_trn': widget.customer['tax_number'] ?? '',
+        'customer_type_id': widget.customer['customer_type_id'] ?? '',
+        'customer_address': widget.customer['address'] ?? '',
+        'customer_state': widget.customer['state'] ?? '',
+        'customer_tin': widget.customer['tin_number'] ?? '',
         'vehicle_id': widget.isDirectSale ? null : widget.vehicle?['id'],
         'is_direct_sale': widget.isDirectSale,
         'date':

@@ -16,10 +16,45 @@ Future<void> showQuickSaleSheet(
   const navyBlue = Color(0xFF000080);
   final nameCtrl = TextEditingController();
   final phoneCtrl = TextEditingController(text: initialPhone);
+  final addressCtrl = TextEditingController();
+  final stateCtrl = TextEditingController();
   final trnCtrl = TextEditingController();
+  final tinCtrl = TextEditingController();
   String selectedDialCode = CountryConfig.phoneDialCode;
+  String? selectedCustomerTypeId;
+  List<dynamic> customerTypes = [];
+  bool didLoadCustomerTypes = false;
   bool isSearching = false;
   String? nameError;
+
+  InputDecoration buildFieldDecoration({
+    required String label,
+    required String hint,
+    required IconData icon,
+    String? errorText,
+  }) {
+    return InputDecoration(
+      labelText: label,
+      hintText: hint,
+      errorText: errorText,
+      prefixIcon: Icon(icon, color: navyBlue),
+      filled: true,
+      fillColor: Colors.white,
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: Colors.grey.shade300),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: Colors.grey.shade300),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: navyBlue, width: 1.5),
+      ),
+      isDense: true,
+    );
+  }
 
   await showModalBottomSheet(
     context: context,
@@ -31,17 +66,34 @@ Future<void> showQuickSaleSheet(
     builder: (ctx) {
       return StatefulBuilder(
         builder: (modalCtx, setModalState) {
-          return Padding(
-            padding: EdgeInsets.only(
-              left: 20,
-              right: 20,
-              top: 20,
-              bottom: MediaQuery.of(modalCtx).viewInsets.bottom + 24,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+          if (!didLoadCustomerTypes) {
+            didLoadCustomerTypes = true;
+            final token = context.read<AuthProvider>().token;
+            if (token != null) {
+              ApiService.getFormData(token).then((res) {
+                if (res['success'] == true &&
+                    res['customer_types'] is List &&
+                    modalCtx.mounted) {
+                  setModalState(() {
+                    customerTypes = res['customer_types'] as List<dynamic>;
+                  });
+                }
+              }).catchError((_) {});
+            }
+          }
+          return SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              padding: EdgeInsets.only(
+                left: 20,
+                right: 20,
+                top: 20,
+                bottom: MediaQuery.of(modalCtx).viewInsets.bottom + 24,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                 Row(
                   children: [
                     Container(
@@ -158,31 +210,78 @@ Future<void> showQuickSaleSheet(
                   ),
                 ),
                 const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  value: selectedCustomerTypeId,
+                  isExpanded: true,
+                  dropdownColor: Colors.white,
+                  style: GoogleFonts.inter(
+                    fontWeight: FontWeight.w500,
+                    color: Colors.black87,
+                  ),
+                  decoration: buildFieldDecoration(
+                    label:
+                        '${context.tr('Customer Type')} (${context.tr('Optional')})',
+                    hint: context.tr('Select Customer Type'),
+                    icon: Icons.category_outlined,
+                  ),
+                  items: customerTypes.map((ct) {
+                    final id = ct['id']?.toString() ?? '';
+                    final label = ct['name']?.toString() ?? '';
+                    return DropdownMenuItem<String>(
+                      value: id,
+                      child: Text(label),
+                    );
+                  }).toList(),
+                  onChanged: (val) {
+                    setModalState(() => selectedCustomerTypeId = val);
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: addressCtrl,
+                  textCapitalization: TextCapitalization.sentences,
+                  style: GoogleFonts.inter(fontWeight: FontWeight.w500),
+                  decoration: buildFieldDecoration(
+                    label:
+                        '${context.tr('Address')} (${context.tr('Optional')})',
+                    hint: context.tr('Enter customer address'),
+                    icon: Icons.location_on_outlined,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: stateCtrl,
+                  textCapitalization: TextCapitalization.words,
+                  style: GoogleFonts.inter(fontWeight: FontWeight.w500),
+                  decoration: buildFieldDecoration(
+                    label:
+                        '${context.tr('Emirate / State')} (${context.tr('Optional')})',
+                    hint: context.tr('e.g. Dubai, Abu Dhabi'),
+                    icon: Icons.map_outlined,
+                  ),
+                ),
+                const SizedBox(height: 12),
                 TextField(
                   controller: trnCtrl,
                   textCapitalization: TextCapitalization.characters,
                   style: GoogleFonts.inter(fontWeight: FontWeight.w500),
-                  decoration: InputDecoration(
-                    labelText:
+                  decoration: buildFieldDecoration(
+                    label:
                         '${context.tr('TRN Number')} (${context.tr('Optional')})',
-                    hintText: context.tr('e.g. 100234567800003'),
-                    prefixIcon:
-                        const Icon(Icons.receipt_long_outlined, color: navyBlue),
-                    filled: true,
-                    fillColor: Colors.white,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: Colors.grey.shade300),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: Colors.grey.shade300),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: navyBlue, width: 1.5),
-                    ),
-                    isDense: true,
+                    hint: context.tr('e.g. 100234567800003'),
+                    icon: Icons.receipt_long_outlined,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: tinCtrl,
+                  textCapitalization: TextCapitalization.characters,
+                  style: GoogleFonts.inter(fontWeight: FontWeight.w500),
+                  decoration: buildFieldDecoration(
+                    label:
+                        '${context.tr('TIN Number')} (${context.tr('Optional')})',
+                    hint: context.tr('Enter TIN number'),
+                    icon: Icons.badge_outlined,
                   ),
                 ),
                 const SizedBox(height: 20),
@@ -203,7 +302,10 @@ Future<void> showQuickSaleSheet(
                               return;
                             }
                             final rawPhone = phoneCtrl.text.trim();
+                            final address = addressCtrl.text.trim();
+                            final state = stateCtrl.text.trim();
                             final trn = trnCtrl.text.trim();
+                            final tin = tinCtrl.text.trim();
 
                             String formattedPhone = '';
                             if (rawPhone.isNotEmpty) {
@@ -219,6 +321,10 @@ Future<void> showQuickSaleSheet(
                               'name': name,
                               'phone': formattedPhone,
                               'tax_number': trn,
+                              'customer_type_id': selectedCustomerTypeId ?? '',
+                              'address': address,
+                              'state': state,
+                              'tin_number': tin,
                             };
 
                             if (formattedPhone.isNotEmpty) {
@@ -242,6 +348,20 @@ Future<void> showQuickSaleSheet(
                                     }
                                     if (trn.isNotEmpty) {
                                       customerData['tax_number'] = trn;
+                                    }
+                                    if (selectedCustomerTypeId != null &&
+                                        selectedCustomerTypeId!.isNotEmpty) {
+                                      customerData['customer_type_id'] =
+                                          selectedCustomerTypeId;
+                                    }
+                                    if (address.isNotEmpty) {
+                                      customerData['address'] = address;
+                                    }
+                                    if (state.isNotEmpty) {
+                                      customerData['state'] = state;
+                                    }
+                                    if (tin.isNotEmpty) {
+                                      customerData['tin_number'] = tin;
                                     }
                                   }
                                 }
@@ -292,6 +412,7 @@ Future<void> showQuickSaleSheet(
                   ),
                 ),
               ],
+            ),
             ),
           );
         },
