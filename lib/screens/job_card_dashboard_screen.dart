@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -25,6 +26,8 @@ class _JobCardDashboardScreenState extends State<JobCardDashboardScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
   final TextEditingController _searchController = TextEditingController();
+  DateTime? _fromDate = DateTime.now();
+  DateTime? _toDate = DateTime.now();
 
   final List<String> _tabs = ['All', 'New', 'Delayed', 'History', 'Completed'];
 
@@ -64,14 +67,56 @@ class _JobCardDashboardScreenState extends State<JobCardDashboardScreen>
     }
   }
 
+  Future<void> _pickDate(bool isFrom) async {
+    final initial = (isFrom ? _fromDate : _toDate) ?? DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      if (isFrom) {
+        _fromDate = picked;
+        if (_toDate != null && _toDate!.isBefore(picked)) {
+          _toDate = picked;
+        }
+      } else {
+        _toDate = picked;
+        if (_fromDate != null && _fromDate!.isAfter(picked)) {
+          _fromDate = picked;
+        }
+      }
+    });
+    _fetchJobCards();
+  }
+
+  void _clearDateFilter() {
+    setState(() {
+      _fromDate = null;
+      _toDate = null;
+    });
+    _fetchJobCards();
+  }
+
   Future<void> _fetchJobCards() async {
     final token = context.read<AuthProvider>().token;
     if (token == null) return;
+
+    final fromStr = _fromDate != null
+        ? DateFormat('yyyy-MM-dd').format(_fromDate!)
+        : null;
+    final toStr = _toDate != null
+        ? DateFormat('yyyy-MM-dd').format(_toDate!)
+        : null;
 
     await context.read<JobCardProvider>().fetchJobCards(
       token,
       tab: _currentTabKey,
       search: _searchController.text.trim(),
+      fromDate: fromStr,
+      toDate: toStr,
     );
     if (!mounted) return;
     if (_tabController.index == 0 || _tabController.index == 1) {
@@ -577,6 +622,124 @@ class _JobCardDashboardScreenState extends State<JobCardDashboardScreen>
             ),
           ),
 
+          // ── From Date & To Date Filter Bar ──────────────────────────
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: InkWell(
+                    onTap: () => _pickDate(true),
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.grey.shade300),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.calendar_today,
+                            size: 14,
+                            color: Color(0xFF000080),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _fromDate != null
+                                  ? DateFormat('dd-MM-yyyy').format(_fromDate!)
+                                  : context.tr('From Date'),
+                              style: GoogleFonts.inter(
+                                fontSize: 12.sp,
+                                fontWeight: _fromDate != null
+                                    ? FontWeight.w600
+                                    : FontWeight.normal,
+                                color: _fromDate != null
+                                    ? Colors.black87
+                                    : Colors.grey.shade600,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: InkWell(
+                    onTap: () => _pickDate(false),
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.grey.shade300),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.calendar_today,
+                            size: 14,
+                            color: Color(0xFF000080),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _toDate != null
+                                  ? DateFormat('dd-MM-yyyy').format(_toDate!)
+                                  : context.tr('To Date'),
+                              style: GoogleFonts.inter(
+                                fontSize: 12.sp,
+                                fontWeight: _toDate != null
+                                    ? FontWeight.w600
+                                    : FontWeight.normal,
+                                color: _toDate != null
+                                    ? Colors.black87
+                                    : Colors.grey.shade600,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                if (_fromDate != null || _toDate != null) ...[
+                  const SizedBox(width: 6),
+                  InkWell(
+                    onTap: _clearDateFilter,
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      padding: const EdgeInsets.all(9),
+                      decoration: BoxDecoration(
+                        color: Colors.red.shade50,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.red.shade200),
+                      ),
+                      child: Icon(
+                        Icons.clear,
+                        size: 16,
+                        color: Colors.red.shade700,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+
           // ── Job Cards List ──────────────────────────────────────────
           Expanded(
             child:
@@ -689,7 +852,9 @@ class _JobCardDashboardScreenState extends State<JobCardDashboardScreen>
       'source_lead': lead,
       'is_successful_lead': true,
       'job_number': lead['lead_number'] ?? 'Lead',
-      'job_date': lead['lead_date'] ?? '',
+      'job_date': lead['lead_date'] != null
+          ? JobCardPdfHelper.formatDate(lead['lead_date'].toString())
+          : '',
       'vehicle_number': lead['vehicle_number'] ?? '-',
       'vehicle_make': lead['vehicle_make'] ?? '',
       'vehicle_model': lead['vehicle_model'] ?? '',
@@ -781,7 +946,7 @@ class _JobCardDashboardScreenState extends State<JobCardDashboardScreen>
                 SizedBox(width: 8.w),
                 if ((jc['job_date'] ?? '').toString().isNotEmpty)
                   Text(
-                    jc['job_date'] ?? '',
+                    JobCardPdfHelper.formatDate(jc['job_date']?.toString()),
                     style: GoogleFonts.inter(
                       color: Colors.grey.shade600,
                       fontSize: 11.sp,

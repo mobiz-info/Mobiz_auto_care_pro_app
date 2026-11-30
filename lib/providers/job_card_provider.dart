@@ -64,6 +64,8 @@ class JobCardProvider extends ChangeNotifier {
     String token, {
     required String tab,
     required String search,
+    String? fromDate,
+    String? toDate,
   }) async {
     _isLoadingJobCards = true;
     _jobCardsError = '';
@@ -73,6 +75,8 @@ class JobCardProvider extends ChangeNotifier {
         token,
         tab: tab,
         search: search,
+        fromDate: fromDate,
+        toDate: toDate,
       );
       if (response['success'] == true) {
         _jobCards = response['job_cards'] ?? [];

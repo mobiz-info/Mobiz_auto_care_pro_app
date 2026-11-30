@@ -3675,10 +3675,18 @@ class ApiService {
     String token, {
     String tab = 'all',
     String search = '',
+    String? fromDate,
+    String? toDate,
   }) async {
     final Map<String, String> params = {'tab': tab};
     if (search.isNotEmpty) {
       params['search'] = search;
+    }
+    if (fromDate != null && fromDate.isNotEmpty) {
+      params['from_date'] = fromDate;
+    }
+    if (toDate != null && toDate.isNotEmpty) {
+      params['to_date'] = toDate;
     }
     final url = Uri.parse(
       '$baseUrl/job-cards/',
