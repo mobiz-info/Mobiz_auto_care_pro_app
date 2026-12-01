@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:provider/provider.dart';
 
 import '../../../../config/country_config.dart';
+import '../../../../providers/auth_provider.dart';
 import '../../../../providers/language_provider.dart';
+import '../../../../services/api_service.dart';
 import '../../controllers/job_card_pricing_controller.dart';
 import '../common/section_card.dart';
 
@@ -29,7 +32,56 @@ class _LocalPurchaseCardState extends State<LocalPurchaseCard> {
   final TextEditingController _discCtrl = TextEditingController(text: '0.00');
   final TextEditingController _remarksCtrl = TextEditingController();
 
+  static const String _customSupplierKey = '__CUSTOM__';
+
   int? _editingIndex;
+  List<String> _supplierNames = [];
+  String? _selectedSupplier;
+  bool _isLoadingSuppliers = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadSuppliers();
+    });
+  }
+
+  Future<void> _loadSuppliers() async {
+    final token = context.read<AuthProvider>().token;
+    if (token == null || token.isEmpty) return;
+
+    if (mounted) setState(() => _isLoadingSuppliers = true);
+    try {
+      final res = await ApiService.getSuppliersList(token);
+      if (res['success'] == true && res['suppliers'] is List) {
+        final loaded = <String>[];
+        final seen = <String>{};
+        for (final item in res['suppliers'] as List) {
+          if (item is Map && item['is_active'] != false) {
+            final name = (item['name'] ?? '').toString().trim();
+            if (name.isNotEmpty && seen.add(name)) {
+              loaded.add(name);
+            }
+          }
+        }
+        if (mounted) {
+          setState(() {
+            _supplierNames = loaded;
+            // Reconcile if editing an existing row whose supplier just loaded
+            if (_selectedSupplier == _customSupplierKey &&
+                _supplierNames.contains(_supplierCtrl.text.trim())) {
+              _selectedSupplier = _supplierCtrl.text.trim();
+            }
+          });
+        }
+      }
+    } catch (_) {
+      // Keep manual entry available if suppliers fail to load
+    } finally {
+      if (mounted) setState(() => _isLoadingSuppliers = false);
+    }
+  }
 
   @override
   void dispose() {
@@ -55,6 +107,7 @@ class _LocalPurchaseCardState extends State<LocalPurchaseCard> {
     setState(() {
       _itemNameCtrl.clear();
       _supplierCtrl.clear();
+      _selectedSupplier = null;
       _billNoCtrl.clear();
       _costPriceCtrl.text = '0.00';
       _rateCtrl.text = '0.00';
@@ -93,7 +146,9 @@ class _LocalPurchaseCardState extends State<LocalPurchaseCard> {
     final costPrice = double.tryParse(_costPriceCtrl.text.trim()) ?? 0.0;
     final rate = double.tryParse(_rateCtrl.text.trim()) ?? 0.0;
     final disc = double.tryParse(_discCtrl.text.trim()) ?? 0.0;
-    final supplier = _supplierCtrl.text.trim();
+    final supplier = (_selectedSupplier == _customSupplierKey)
+        ? _supplierCtrl.text.trim()
+        : (_selectedSupplier ?? _supplierCtrl.text.trim());
     final billNo = _billNoCtrl.text.trim();
     final remarks = _remarksCtrl.text.trim();
 
@@ -129,10 +184,18 @@ class _LocalPurchaseCardState extends State<LocalPurchaseCard> {
   void _onEditRow(int index) {
     if (index >= widget.controller.addedLocalPurchases.length) return;
     final row = widget.controller.addedLocalPurchases[index];
+    final existingSupplier = (row['supplier_name'] ?? '').toString().trim();
     setState(() {
       _editingIndex = index;
       _itemNameCtrl.text = (row['item_name'] ?? '').toString();
-      _supplierCtrl.text = (row['supplier_name'] ?? '').toString();
+      _supplierCtrl.text = existingSupplier;
+      if (existingSupplier.isEmpty) {
+        _selectedSupplier = null;
+      } else if (_supplierNames.contains(existingSupplier)) {
+        _selectedSupplier = existingSupplier;
+      } else {
+        _selectedSupplier = _customSupplierKey;
+      }
       _billNoCtrl.text = (row['bill_number'] ?? '').toString();
       _costPriceCtrl.text = (row['cost_price'] ?? '0.00').toString();
       _rateCtrl.text = (row['rate'] ?? '0.00').toString();
@@ -226,6 +289,7 @@ class _LocalPurchaseCardState extends State<LocalPurchaseCard> {
 
           // Row 2: Supplier / Shop Name & Bill / Ref No
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
                 child: Column(
@@ -240,18 +304,96 @@ class _LocalPurchaseCardState extends State<LocalPurchaseCard> {
                       ),
                     ),
                     SizedBox(height: 4.h),
-                    TextField(
-                      controller: _supplierCtrl,
-                      style: GoogleFonts.inter(fontSize: 12.sp, fontWeight: FontWeight.w500),
+                    DropdownButtonFormField<String>(
+                      value: (_selectedSupplier != null &&
+                              (_selectedSupplier == _customSupplierKey ||
+                                  _supplierNames.contains(_selectedSupplier)))
+                          ? _selectedSupplier
+                          : null,
+                      isExpanded: true,
+                      dropdownColor: Colors.white,
+                      style: GoogleFonts.inter(
+                        fontSize: 12.sp,
+                        fontWeight: FontWeight.w500,
+                        color: Colors.black87,
+                      ),
                       decoration: InputDecoration(
                         isDense: true,
-                        hintText: context.tr(''),
-                        contentPadding: EdgeInsets.symmetric(horizontal: 8.w, vertical: 9.h),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8.r)),
+                        hintText: _isLoadingSuppliers
+                            ? context.tr('Loading...')
+                            : context.tr('Select Supplier'),
+                        hintStyle: GoogleFonts.inter(
+                          fontSize: 11.5.sp,
+                          color: Colors.grey.shade500,
+                        ),
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 8.w,
+                          vertical: 8.h,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8.r),
+                        ),
                         filled: true,
                         fillColor: Colors.white,
                       ),
+                      items: [
+                        ..._supplierNames.map(
+                          (name) => DropdownMenuItem<String>(
+                            value: name,
+                            child: Text(
+                              name,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                        DropdownMenuItem<String>(
+                          value: _customSupplierKey,
+                          child: Text(
+                            context.tr('Other (Manual Entry)'),
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              fontSize: 11.5.sp,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.teal.shade700,
+                            ),
+                          ),
+                        ),
+                      ],
+                      onChanged: (val) {
+                        setState(() {
+                          _selectedSupplier = val;
+                          if (val != null && val != _customSupplierKey) {
+                            _supplierCtrl.text = val;
+                          } else if (val == _customSupplierKey &&
+                              _supplierNames.contains(_supplierCtrl.text.trim())) {
+                            _supplierCtrl.clear();
+                          }
+                        });
+                      },
                     ),
+                    if (_selectedSupplier == _customSupplierKey) ...[
+                      SizedBox(height: 6.h),
+                      TextField(
+                        controller: _supplierCtrl,
+                        style: GoogleFonts.inter(
+                          fontSize: 12.sp,
+                          fontWeight: FontWeight.w500,
+                        ),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: context.tr('Enter supplier / shop name'),
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: 8.w,
+                            vertical: 9.h,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(8.r),
+                          ),
+                          filled: true,
+                          fillColor: Colors.white,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
