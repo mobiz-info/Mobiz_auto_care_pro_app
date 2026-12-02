@@ -7,6 +7,7 @@ class DashboardProvider extends ChangeNotifier {
   int _totalJobs = 0;
   String _todayRevenue = '0';
   String _todayCollected = '0';
+  Map<String, dynamic> _collectedBreakdown = {};
   String _todayExpense = '0';
   String _todayNetProfit = '0';
   String _cashInHand = '0';
@@ -23,6 +24,7 @@ class DashboardProvider extends ChangeNotifier {
   int get totalJobs => _totalJobs;
   String get todayRevenue => _todayRevenue;
   String get todayCollected => _todayCollected;
+  Map<String, dynamic> get collectedBreakdown => _collectedBreakdown;
   String get todayExpense => _todayExpense;
   String get todayNetProfit => _todayNetProfit;
   String get cashInHand => _cashInHand;
@@ -65,6 +67,9 @@ class DashboardProvider extends ChangeNotifier {
         _totalJobs = res['today_jobs'] ?? 0;
         _todayRevenue = res['today_revenue'] ?? '0';
         _todayCollected = res['today_collected'] ?? '0';
+        _collectedBreakdown = res['collected_breakdown'] is Map
+            ? Map<String, dynamic>.from(res['collected_breakdown'])
+            : {};
         _todayExpense = res['today_expense'] ?? '0';
         _todayNetProfit = res['today_net_profit'] ?? '0';
         _cashInHand = res['cash_in_hand'] ?? '0';

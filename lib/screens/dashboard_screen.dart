@@ -140,6 +140,205 @@ class DashboardScreen extends StatelessWidget {
     );
   }
 
+  void _showCollectedBreakdownSheet(BuildContext context, DashboardProvider p) {
+    final currency = context.read<AuthProvider>().currencySymbol;
+    final breakdown = p.collectedBreakdown;
+    String fmt(dynamic v) {
+      final d = double.tryParse(v?.toString() ?? '0') ?? 0.0;
+      return d.toStringAsFixed(2);
+    }
+
+    final cashAmt = fmt(breakdown['cash']);
+    final digitalAmt = fmt(breakdown['digital_payments']);
+    final cardAmt = fmt(breakdown['card']);
+    final todayBillsAmt = fmt(breakdown['today_bills']);
+    final oldOutAmt = fmt(breakdown['old_outstanding']);
+    final totalAmt = fmt(breakdown['total'] ?? p.todayCollected);
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        Widget modeRow({
+          required IconData icon,
+          required String label,
+          required String value,
+          required Color color,
+          required Color bgColor,
+        }) {
+          return Container(
+            margin: EdgeInsets.only(bottom: 10.h),
+            padding: EdgeInsets.symmetric(horizontal: 14.w, vertical: 12.h),
+            decoration: BoxDecoration(
+              color: bgColor,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: color.withValues(alpha: 0.2)),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(icon, color: color, size: 20),
+                ),
+                SizedBox(width: 12.w),
+                Expanded(
+                  child: Text(
+                    context.tr(label),
+                    style: GoogleFonts.inter(
+                      fontSize: 13.5.sp,
+                      fontWeight: FontWeight.w600,
+                      color: const Color(0xFF1E293B),
+                    ),
+                  ),
+                ),
+                Text(
+                  '$currency$value',
+                  style: GoogleFonts.inter(
+                    fontSize: 15.sp,
+                    fontWeight: FontWeight.w800,
+                    color: color,
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(20.w, 16.h, 20.w, 24.h),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF000080).withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(
+                        Icons.account_balance_wallet_outlined,
+                        color: Color(0xFF000080),
+                      ),
+                    ),
+                    SizedBox(width: 12.w),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            context.tr("Today's Collected"),
+                            style: GoogleFonts.inter(
+                              fontSize: 16.sp,
+                              fontWeight: FontWeight.bold,
+                              color: const Color(0xFF000080),
+                            ),
+                          ),
+                          Text(
+                            context.tr('Payment Mode Breakdown'),
+                            style: GoogleFonts.inter(
+                              fontSize: 11.5.sp,
+                              color: Colors.grey.shade600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Text(
+                      '$currency$totalAmt',
+                      style: GoogleFonts.inter(
+                        fontSize: 17.sp,
+                        fontWeight: FontWeight.w800,
+                        color: const Color(0xFF16A34A),
+                      ),
+                    ),
+                  ],
+                ),
+                SizedBox(height: 16.h),
+                modeRow(
+                  icon: Icons.payments_outlined,
+                  label: 'Cash',
+                  value: cashAmt,
+                  color: const Color(0xFF0F766E),
+                  bgColor: const Color(0xFFF0FDFA),
+                ),
+                modeRow(
+                  icon: Icons.qr_code_scanner,
+                  label: 'Digital Payment',
+                  value: digitalAmt,
+                  color: const Color(0xFF7E22CE),
+                  bgColor: const Color(0xFFFAF5FF),
+                ),
+                modeRow(
+                  icon: Icons.credit_card,
+                  label: 'Card',
+                  value: cardAmt,
+                  color: const Color(0xFF1D4ED8),
+                  bgColor: const Color(0xFFEFF6FF),
+                ),
+                Divider(height: 20.h, color: Colors.grey.shade200),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      context.tr("Today's Bills"),
+                      style: GoogleFonts.inter(
+                        fontSize: 12.5.sp,
+                        color: Colors.grey.shade700,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    Text(
+                      '$currency$todayBillsAmt',
+                      style: GoogleFonts.inter(
+                        fontSize: 13.sp,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFF1E293B),
+                      ),
+                    ),
+                  ],
+                ),
+                SizedBox(height: 6.h),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      context.tr('Old Outstanding Collections'),
+                      style: GoogleFonts.inter(
+                        fontSize: 12.5.sp,
+                        color: Colors.grey.shade700,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    Text(
+                      '$currency$oldOutAmt',
+                      style: GoogleFonts.inter(
+                        fontSize: 13.sp,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFF1E293B),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   // ─── Today Stats ────────────────────────────────────────────────────────
   Widget _buildTodayStats(DashboardProvider p, BuildContext context) {
     final loading = p.isLoading;
@@ -166,6 +365,7 @@ class DashboardScreen extends StatelessWidget {
                 Icons.check_circle_outline,
                 const Color(0xFF22C55E),
                 const Color(0xFFF0FDF4),
+                onTap: loading ? null : () => _showCollectedBreakdownSheet(context, p),
               ),
             ),
           ],
