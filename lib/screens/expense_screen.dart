@@ -584,6 +584,14 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
                           final branchName = (item['branch_name'] ?? '').toString();
                           final supplierName = (item['supplier_name'] ?? '').toString();
                           final remarks = (item['remarks'] ?? '').toString();
+                          final paymentMode = (item['payment_mode'] ?? 'CASH').toString().toUpperCase();
+                          final paymentModeLabel = paymentMode == 'DIGITAL_PAYMENT'
+                              ? context.tr('Digital Payment')
+                              : paymentMode == 'CARD'
+                                  ? context.tr('Card')
+                                  : paymentMode == 'BANK'
+                                      ? context.tr('Bank')
+                                      : context.tr('Cash');
 
                           return Container(
                             margin: EdgeInsets.only(bottom: 14),
@@ -706,26 +714,49 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
                                     ),
                                     const SizedBox(height: 10),
 
-                                    // Details Chips (Branch, Supplier)
-                                    if ((auth.isCompanyAdmin && branchName != 'N/A' && branchName.isNotEmpty) || (supplierName != 'N/A' && supplierName.isNotEmpty))
-                                      Wrap(
-                                        spacing: 8,
-                                        runSpacing: 6,
-                                        children: [
-                                          if (auth.isCompanyAdmin && branchName != 'N/A' && branchName.isNotEmpty)
-                                            _buildDetailChip(
-                                              icon: Icons.storefront_outlined,
-                                              label: branchName,
-                                            ),
-                                          if (supplierName != 'N/A' && supplierName.isNotEmpty)
-                                            _buildDetailChip(
-                                              icon: Icons.business_outlined,
-                                              label: supplierName,
-                                              color: Colors.amber.shade900,
-                                              backgroundColor: Colors.amber.shade50,
-                                            ),
-                                        ],
-                                      ),
+                                    // Details Chips (Payment Mode, Branch, Supplier)
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 6,
+                                      children: [
+                                        _buildDetailChip(
+                                          icon: paymentMode == 'DIGITAL_PAYMENT'
+                                              ? Icons.qr_code_scanner
+                                              : paymentMode == 'CARD'
+                                                  ? Icons.credit_card
+                                                  : paymentMode == 'BANK'
+                                                      ? Icons.account_balance_outlined
+                                                      : Icons.payments_outlined,
+                                          label: paymentModeLabel,
+                                          color: paymentMode == 'DIGITAL_PAYMENT'
+                                              ? Colors.purple.shade800
+                                              : paymentMode == 'CARD'
+                                                  ? Colors.indigo.shade800
+                                                  : paymentMode == 'BANK'
+                                                      ? Colors.blue.shade800
+                                                      : Colors.teal.shade800,
+                                          backgroundColor: paymentMode == 'DIGITAL_PAYMENT'
+                                              ? Colors.purple.shade50
+                                              : paymentMode == 'CARD'
+                                                  ? Colors.indigo.shade50
+                                                  : paymentMode == 'BANK'
+                                                      ? Colors.blue.shade50
+                                                      : Colors.teal.shade50,
+                                        ),
+                                        if (auth.isCompanyAdmin && branchName != 'N/A' && branchName.isNotEmpty)
+                                          _buildDetailChip(
+                                            icon: Icons.storefront_outlined,
+                                            label: branchName,
+                                          ),
+                                        if (supplierName != 'N/A' && supplierName.isNotEmpty)
+                                          _buildDetailChip(
+                                            icon: Icons.business_outlined,
+                                            label: supplierName,
+                                            color: Colors.amber.shade900,
+                                            backgroundColor: Colors.amber.shade50,
+                                          ),
+                                      ],
+                                    ),
 
                                     // Remarks if present
                                     if (remarks.isNotEmpty) ...[
@@ -808,6 +839,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   // Staff Salary / Advance specific notifiers
   final ValueNotifier<String?> _selectedStaffIdNotifier = ValueNotifier(null);
   final ValueNotifier<String> _salaryPaymentTypeNotifier = ValueNotifier('SALARY'); // 'SALARY' or 'ADVANCE'
+  final ValueNotifier<String> _paymentModeNotifier = ValueNotifier('CASH');
   final ValueNotifier<DateTime> _selectedSalaryMonthNotifier = ValueNotifier(
     DateTime(DateTime.now().year, DateTime.now().month, 1),
   );
@@ -845,6 +877,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     _hasSupplierNotifier.dispose();
     _selectedStaffIdNotifier.dispose();
     _salaryPaymentTypeNotifier.dispose();
+    _paymentModeNotifier.dispose();
     _selectedSalaryMonthNotifier.dispose();
     _expenseNameController.dispose();
     _amountController.dispose();
@@ -1226,6 +1259,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       'branch_id': branchId,
       'supplier_id': supplierId,
       'paid_amount': paidAmount,
+      'payment_mode': _paymentModeNotifier.value,
       'remarks': _remarkController.text.trim(),
     };
 
@@ -1526,6 +1560,82 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                         ),
                         */
 
+                        // Payment Mode Selector (Cash / Digital Payment / Card)
+                        ValueListenableBuilder<String>(
+                          valueListenable: _paymentModeNotifier,
+                          builder: (context, selectedMode, _) {
+                            Widget buildModeTile(String value, String label, IconData icon) {
+                              final isSelected = selectedMode == value;
+                              return Expanded(
+                                child: InkWell(
+                                  onTap: () => _paymentModeNotifier.value = value,
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+                                    decoration: BoxDecoration(
+                                      color: isSelected
+                                          ? const Color(0xFF000080).withValues(alpha: 0.08)
+                                          : Colors.grey.shade50,
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: isSelected ? const Color(0xFF000080) : Colors.grey.shade300,
+                                        width: isSelected ? 1.8 : 1,
+                                      ),
+                                    ),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          icon,
+                                          size: 20,
+                                          color: isSelected ? const Color(0xFF000080) : Colors.grey.shade600,
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          context.tr(label),
+                                          textAlign: TextAlign.center,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: GoogleFonts.inter(
+                                            fontSize: 11.sp,
+                                            fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                                            color: isSelected ? const Color(0xFF000080) : Colors.grey.shade700,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }
+
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  context.tr('Payment Mode'),
+                                  style: GoogleFonts.inter(
+                                    fontSize: 12.sp,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.grey.shade700,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    buildModeTile('CASH', 'Cash', Icons.payments_outlined),
+                                    const SizedBox(width: 8),
+                                    buildModeTile('DIGITAL_PAYMENT', 'Digital Payment', Icons.qr_code_scanner),
+                                    const SizedBox(width: 8),
+                                    buildModeTile('CARD', 'Card', Icons.credit_card),
+                                  ],
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                        const SizedBox(height: 14),
+
                         // Remark
                         _buildTextField(
                           context,
@@ -1825,7 +1935,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                           return DropdownMenuItem<String>(
                             value: id,
                             child: Text(
-                              sub.isNotEmpty ? '$name ($sub)' : name,
+                              sub.isNotEmpty ? '$name' : name,
                               style: GoogleFonts.inter(fontSize: 14.sp),
                               overflow: TextOverflow.ellipsis,
                             ),
