@@ -1,11 +1,9 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import '../providers/language_provider.dart';
-import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:pdf/pdf.dart';
-import 'package:pdf/widgets.dart' as pw;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:provider/provider.dart';
@@ -109,47 +107,11 @@ class InvoiceViewScreen extends StatelessWidget {
     return '';
   }
 
-  // ── PDF helper widgets ───────────────────────────────────────────────────
-  pw.Widget _pdfCell(
-    String text, {
-    bool isHeader = false,
-    pw.Alignment align = pw.Alignment.centerRight,
-    PdfColor? color,
-    bool bold = false,
-  }) {
-    return pw.Container(
-      padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-      alignment: align,
-      child: pw.Text(text,
-          style: pw.TextStyle(
-            fontSize: isHeader ? 10 : 11,
-            fontWeight: (isHeader || bold)
-                ? pw.FontWeight.bold
-                : pw.FontWeight.normal,
-            color: isHeader ? PdfColors.white : (color ?? PdfColors.grey900),
-          )),
-    );
-  }
-
-  pw.Widget _pdfSummaryRow(String label, String value, {PdfColor? valueColor}) {
-    return pw.Padding(
-      padding: const pw.EdgeInsets.symmetric(vertical: 3),
-      child: pw.Row(
-        mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-        children: [
-          pw.Text(label, style: pw.TextStyle(fontSize: 11, color: PdfColors.grey700)),
-          pw.Text(value,
-              style: pw.TextStyle(
-                  fontSize: 11,
-                  fontWeight: pw.FontWeight.bold,
-                  color: valueColor ?? PdfColors.grey900)),
-        ],
-      ),
-    );
-  }
-
   Map<String, dynamic> _getInvoiceMap() {
     final inv = Map<String, dynamic>.from(invoiceData);
+    if (!inv.containsKey('id') || inv['id'] == null || inv['id'].toString().isEmpty) {
+      inv['id'] = invoiceId;
+    }
     if (!inv.containsKey('customer') || inv['customer'] == null) {
       inv['customer'] = customer;
     }
@@ -162,396 +124,85 @@ class InvoiceViewScreen extends StatelessWidget {
     return inv;
   }
 
-  // ── PDF generation ────────────────────────────────────────────────────────
+  // ── PDF fetching (Server PDF only, with loading indicator) ─────────────────
   Future<Uint8List> _getInvoicePdfBytes(BuildContext context) async {
     final inv = _getInvoiceMap();
     final invNo = (inv['invoice_number'] ?? invoiceNumber).toString();
     final cleanInvoiceNo = invNo.replaceAll('/', '_');
     final baseUrl = ApiService.baseUrl.replaceAll('/api', '');
-    final pdfUrl = "$baseUrl/media/invoices/invoice-$cleanInvoiceNo.pdf?t=${DateTime.now().millisecondsSinceEpoch}";
-    try {
-      final response = await http.get(
-        Uri.parse(pdfUrl),
-        headers: {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
-      );
-      if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
-        return response.bodyBytes;
-      }
-    } catch (_) {}
+    final invId = (inv['id'] ?? invoiceId).toString();
+    final errorMsg = context.tr(
+      'Unable to load invoice PDF from server. Please try again.',
+    );
 
-    final invId = inv['id']?.toString() ?? '';
-    if (invId.isNotEmpty) {
+    bool dialogOpen = false;
+    if (context.mounted) {
+      dialogOpen = true;
+      showDialog(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => PopScope(
+          canPop: false,
+          child: Center(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const CircularProgressIndicator(color: Color(0xFF000080)),
+                  const SizedBox(height: 14),
+                  Text(
+                    context.tr('Loading PDF...'),
+                    style: GoogleFonts.inter(
+                      fontSize: 13.sp,
+                      fontWeight: FontWeight.w600,
+                      color: const Color(0xFF000080),
+                      decoration: TextDecoration.none,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    try {
+      final pdfUrl =
+          "$baseUrl/media/invoices/invoice-$cleanInvoiceNo.pdf?t=${DateTime.now().millisecondsSinceEpoch}";
       try {
-        final directUrl = "$baseUrl/invoices/$invId/pdf/?t=${DateTime.now().millisecondsSinceEpoch}";
         final response = await http.get(
-          Uri.parse(directUrl),
+          Uri.parse(pdfUrl),
           headers: {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
-        );
+        ).timeout(const Duration(seconds: 15));
         if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
           return response.bodyBytes;
         }
       } catch (_) {}
-    }
 
-    final localPdf = await _generateInvoicePdf(context);
-    return localPdf.save();
-  }
-
-  Future<pw.Document> _generateInvoicePdf(BuildContext context) async {
-    final inv = _getInvoiceMap();
-    final fontData = await rootBundle.load('assets/fonts/NotoSans-Regular.ttf');
-    final notoFont = pw.Font.ttf(fontData);
-
-    final invNo = (inv['invoice_number'] ?? invoiceNumber).toString();
-    final pdf = pw.Document(
-      title: invNo,
-      theme: pw.ThemeData.withFont(
-        base: notoFont,
-        bold: notoFont,
-      ),
-    );
-
-    final services = inv['services'] as List<dynamic>? ?? [];
-    final tradingItems = inv['trading_items'] as List<dynamic>? ?? [];
-    final allItems = <Map<String, dynamic>>[];
-    for (final s in services) {
-      final qty = _toDouble(s['qty'], 1.0);
-      final rate = _toDouble(s['rate'], 0.0);
-      final net = _toDouble(s['net_taxable_amount'], qty * rate);
-      final qtyStr = qty > 1 ? qty.toStringAsFixed(qty.truncateToDouble() == qty ? 0 : 1) : '1';
-      allItems.add({
-        'name': s['name'] ?? '',
-        'qty': qtyStr,
-        'rate': _fmt(rate),
-        'net': _fmt(net),
-        'raw_rate': rate,
-      });
-    }
-    for (final t in tradingItems) {
-      if (t['is_operational'] == true) continue;
-      final qty = _toDouble(t['qty'], 1.0);
-      final rate = _toDouble(t['rate'], 0.0);
-      final disc = _toDouble(t['discount'], 0.0);
-      final net = (qty * rate) - disc;
-      final qtyStr = qty > 1 ? qty.toStringAsFixed(qty.truncateToDouble() == qty ? 0 : 1) : '1';
-      allItems.add({
-        'name': t['item_name'] ?? 'Stock Item',
-        'qty': qtyStr,
-        'rate': _fmt(rate),
-        'net': _fmt(net),
-        'raw_rate': rate,
-      });
-    }
-    // Sort services/items in PDF from price high to low
-    allItems.sort((a, b) {
-      final rateA = _toDouble(a['raw_rate'], 0.0);
-      final rateB = _toDouble(b['raw_rate'], 0.0);
-      return rateB.compareTo(rateA);
-    });
-
-    pw.ImageProvider? logoImage;
-    try {
-      final logoUrl = inv['company_logo'] as String? ?? context.read<AuthProvider>().companyLogo ?? '';
-      if (logoUrl.isNotEmpty) {
-        final response = await http.get(Uri.parse(logoUrl));
-        if (response.statusCode == 200) {
-          logoImage = pw.MemoryImage(response.bodyBytes);
+      if (invId.isNotEmpty) {
+        final directUrl =
+            "$baseUrl/invoices/$invId/pdf/?t=${DateTime.now().millisecondsSinceEpoch}";
+        final response = await http.get(
+          Uri.parse(directUrl),
+          headers: {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
+        ).timeout(const Duration(seconds: 20));
+        if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
+          return response.bodyBytes;
         }
       }
-    } catch (_) {}
 
-    if (logoImage == null) {
-      try {
-        final logoData = await rootBundle.load('assets/icons/mobiz_autocare_mark_blue.png');
-        logoImage = pw.MemoryImage(logoData.buffer.asUint8List());
-      } catch (_) {}
-    }
-
-    pw.ImageProvider? sealImage;
-    try {
-      final sealUrl = (inv['company_seal'] ?? inv['company_seal_url']) as String? ?? '';
-      if (sealUrl.isNotEmpty) {
-        final response = await http.get(Uri.parse(sealUrl));
-        if (response.statusCode == 200) {
-          sealImage = pw.MemoryImage(response.bodyBytes);
-        }
+      throw Exception(errorMsg);
+    } finally {
+      if (dialogOpen && context.mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
       }
-    } catch (_) {}
-
-    final String customerBranch = customer['branch']?.toString() ?? '';
-    final String invoiceBranch = inv['branch']?.toString() ?? '';
-    final String authBranch = context.read<AuthProvider>().branchName ?? '';
-    final String branchName = customerBranch.isNotEmpty
-        ? customerBranch
-        : (invoiceBranch.isNotEmpty
-            ? invoiceBranch
-            : (authBranch.isNotEmpty ? authBranch : 'our service'));
-
-    final companyName = context.read<AuthProvider>().companyName ?? 'Mobiz Autocare Pro';
-    final branchAddress = inv['branch_address']?.toString() ?? '';
-    final branchPhone = inv['branch_phone']?.toString() ?? '';
-    final branchEmail = inv['branch_email']?.toString() ?? '';
-    final branchGst = inv['branch_gst']?.toString() ?? '';
-    final dateStr = inv['date']?.toString() ?? '';
-    final customisation = (inv['customisation'] as Map<String, dynamic>?) ?? {};
-    final String nonTaxTitle = (customisation['non_tax_title'] ?? 'PROFORMA INVOICE').toString().trim();
-    final bool showVehicleNumber = customisation['show_vehicle_number'] != false;
-    final bool showVehicleMake = customisation['show_vehicle_make'] != false;
-    final bool showVehicleModel = customisation['show_vehicle_model'] != false;
-    final bool showVehicleSegment = customisation['show_vehicle_segment'] != false;
-    final bool showVehicleType = customisation['show_vehicle_type'] != false;
-    final bool showVehicleColor = customisation['show_vehicle_color'] != false;
-    final bool showVehicleFuelType = customisation['show_vehicle_fuel_type'] != false;
-    final bool showVehicleWheelType = customisation['show_vehicle_wheel_type'] != false;
-    final bool showVehicleEmissionStd = customisation['show_vehicle_emission_std'] != false;
-
-    final String companyTrn = (inv['company_trn'] ?? inv['branch_gst'] ?? branchGst).toString().trim();
-    final String custTrn = (customer['tax_number'] ?? customer['tin_number'] ?? customer['trn'] ?? inv['customer_tax_number'] ?? inv['customer_tin_number'] ?? '').toString().trim();
-
-    String paymentMode = (inv['payment_mode'] ?? '').toString().trim();
-    if (paymentMode.isEmpty) {
-      if (inv['invoice_type'] == 'creditinvoice' || inv['sales_type'] == 'credit') {
-        paymentMode = 'Credit';
-      } else if (inv['invoice_type'] == 'cashinvoice' || inv['sales_type'] == 'cash') {
-        paymentMode = 'Cash';
-      }
-    } else {
-      paymentMode = paymentMode.replaceAll('_', ' ');
-      paymentMode = paymentMode.split(' ').map((w) => w.isNotEmpty ? '${w[0].toUpperCase()}${w.substring(1)}' : '').join(' ');
     }
-
-    final symbol = context.read<AuthProvider>().currencySymbol;
-
-    pdf.addPage(pw.Page(
-      pageFormat: PdfPageFormat.a4,
-      margin: const pw.EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-      build: (pw.Context ctx) => pw.Column(
-        crossAxisAlignment: pw.CrossAxisAlignment.start,
-        children: [
-          // Header
-          pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              pw.Expanded(
-                child: pw.Row(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    if (logoImage != null) ...[
-                      pw.Image(logoImage, width: 85, height: 85, fit: pw.BoxFit.contain),
-                      pw.SizedBox(width: 12),
-                    ],
-                    pw.Expanded(
-                      child: pw.Column(
-                        crossAxisAlignment: pw.CrossAxisAlignment.start,
-                        children: [
-                          pw.Text(companyName.toUpperCase(),
-                              style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold, color: PdfColors.indigo900)),
-                          pw.Text(branchName,
-                              style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold, color: PdfColors.grey900)),
-                          if (branchAddress.isNotEmpty)
-                            pw.Text(branchAddress, style: pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
-                          if (branchPhone.isNotEmpty)
-                            pw.Text("Phone: $branchPhone", style: pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
-                          if (branchEmail.isNotEmpty)
-                            pw.Text("Email: $branchEmail", style: pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
-                          if (branchGst.isNotEmpty)
-                            pw.Text("GSTIN: $branchGst", style: pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              pw.SizedBox(width: 20),
-              pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.end,
-                children: [
-                  pw.Text(
-                      ((double.tryParse(inv['tax_amount']?.toString() ?? '0') ?? 0.0) > 0 || (inv['taxes'] is List && (inv['taxes'] as List).isNotEmpty))
-                          ? 'TAX INVOICE'
-                          : (nonTaxTitle.isNotEmpty ? nonTaxTitle : 'PROFORMA INVOICE'),
-                      style: pw.TextStyle(fontSize: 20, fontWeight: pw.FontWeight.bold, color: PdfColors.indigo900)),
-                  if (companyTrn.isNotEmpty) ...[
-                    pw.SizedBox(height: 2),
-                    pw.Text('TRN: $companyTrn',
-                        style: pw.TextStyle(fontSize: 9.5, fontWeight: pw.FontWeight.bold, color: PdfColors.indigo900)),
-                  ],
-                  pw.SizedBox(height: 3),
-                  pw.Text(invNo,
-                      style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold, color: PdfColors.grey900)),
-                  pw.Text(inv['invoice_type'] == 'creditinvoice' ? 'Credit Invoice' : 'Cash Invoice',
-                      style: pw.TextStyle(fontSize: 8.5, color: PdfColors.grey700)),
-                  if (paymentMode.isNotEmpty)
-                    pw.Text('Payment Mode: $paymentMode',
-                        style: pw.TextStyle(fontSize: 8.5, color: PdfColors.grey700)),
-                  if (dateStr.isNotEmpty)
-                    pw.Text(dateStr, style: pw.TextStyle(fontSize: 8.5, color: PdfColors.grey700)),
-                ],
-              ),
-            ],
-          ),
-          pw.SizedBox(height: 3),
-          pw.Divider(height: 14),
-
-          // Customer & Vehicle
-          pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              pw.Expanded(
-                child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
-                  pw.Text('BILLED TO', style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold, color: PdfColors.grey500)),
-                  pw.SizedBox(height: 3),
-                  pw.Text(customer['name'] ?? '', style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)),
-                  if ((customer['phone'] ?? '').toString().isNotEmpty)
-                    pw.Text(customer['phone'].toString(), style: pw.TextStyle(fontSize: 9.5, color: PdfColors.grey700)),
-                  if ((customer['address'] ?? '').toString().isNotEmpty)
-                    pw.Padding(
-                      padding: const pw.EdgeInsets.only(top: 2, right: 10),
-                      child: pw.Text(customer['address'].toString(), style: pw.TextStyle(fontSize: 8.5, color: PdfColors.grey700)),
-                    ),
-                  if (custTrn.isNotEmpty)
-                    pw.Padding(
-                      padding: const pw.EdgeInsets.only(top: 2),
-                      child: pw.Text("TRN: $custTrn", style: pw.TextStyle(fontSize: 8.5, color: PdfColors.grey800, fontWeight: pw.FontWeight.bold)),
-                    ),
-                ]),
-              ),
-              pw.SizedBox(width: 16),
-              pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.end, children: [
-                pw.Text('VEHICLE', style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold, color: PdfColors.grey500)),
-                pw.SizedBox(height: 3),
-                if (showVehicleNumber && (vehicle['number'] ?? vehicle['no'] ?? '').toString().isNotEmpty)
-                  pw.Text(vehicle['number'] ?? vehicle['no'] ?? '', style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)),
-                if (showVehicleMake || showVehicleModel) ...[
-                  pw.Text(
-                    [
-                      if (showVehicleMake && (vehicle['make'] ?? '').toString().isNotEmpty) vehicle['make'].toString(),
-                      if (showVehicleModel && (vehicle['model'] ?? '').toString().isNotEmpty) vehicle['model'].toString(),
-                    ].join(' '),
-                    style: pw.TextStyle(fontSize: 9.5, color: PdfColors.grey800),
-                  ),
-                ],
-                if (showVehicleType && (vehicle['type'] ?? vehicle['vehicle_type'] ?? '').toString().isNotEmpty)
-                  pw.Text((vehicle['type'] ?? vehicle['vehicle_type']).toString(), style: pw.TextStyle(fontSize: 9, color: PdfColors.grey700)),
-                if (showVehicleSegment && (vehicle['segment'] ?? '').toString().isNotEmpty)
-                  pw.Text(vehicle['segment'].toString(), style: pw.TextStyle(fontSize: 9, color: PdfColors.grey700)),
-                if (showVehicleColor && (vehicle['color'] ?? '').toString().isNotEmpty)
-                  pw.Text(vehicle['color'].toString(), style: pw.TextStyle(fontSize: 8.5, color: PdfColors.grey600)),
-                if (showVehicleFuelType && (vehicle['fuel_type'] ?? '').toString().isNotEmpty)
-                  pw.Text(vehicle['fuel_type'].toString(), style: pw.TextStyle(fontSize: 8.5, color: PdfColors.grey600)),
-                if (showVehicleWheelType && (vehicle['wheel_type'] ?? '').toString().isNotEmpty)
-                  pw.Text(vehicle['wheel_type'].toString(), style: pw.TextStyle(fontSize: 8.5, color: PdfColors.grey600)),
-                if (showVehicleEmissionStd && (vehicle['emission_standard'] ?? '').toString().isNotEmpty)
-                  pw.Text(vehicle['emission_standard'].toString(), style: pw.TextStyle(fontSize: 8.5, color: PdfColors.grey600)),
-              ]),
-            ],
-          ),
-          pw.SizedBox(height: 12),
-
-          // Services table
-          pw.Text('SERVICES', style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold, color: PdfColors.grey500)),
-          pw.SizedBox(height: 4),
-          pw.Table.fromTextArray(
-            headers: ['Service / Item', 'Qty', 'Rate ($symbol)', 'Amount ($symbol)'],
-            data: allItems.map((item) => [
-              item['name'] ?? '',
-              item['qty'] ?? '1',
-              item['rate'] ?? '',
-              item['net'] ?? '',
-            ]).toList(),
-            headerStyle: pw.TextStyle(fontSize: 9.5, fontWeight: pw.FontWeight.bold, color: PdfColors.white),
-            headerDecoration: const pw.BoxDecoration(color: PdfColors.indigo900),
-            cellHeight: 22,
-            cellPadding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-            cellAlignments: {0: pw.Alignment.centerLeft, 1: pw.Alignment.center, 2: pw.Alignment.centerRight, 3: pw.Alignment.centerRight},
-          ),
-          pw.SizedBox(height: 10),
-
-          // Totals
-          pw.Container(
-            alignment: pw.Alignment.centerRight,
-            child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.end, children: [
-              pw.Text('Subtotal:  $symbol${_fmt(inv['subtotal'])}', style: pw.TextStyle(fontSize: 9.5)),
-              if ((double.tryParse(inv['discount']?.toString() ?? '0') ?? 0) > 0)
-                pw.Text('Discount:  -$symbol${_fmt(inv['discount'])}', style: pw.TextStyle(fontSize: 9.5, color: PdfColors.green700)),
-              pw.Text('Tax:       $symbol${_fmt(inv['tax_amount'])}', style: pw.TextStyle(fontSize: 9.5)),
-              if (paymentMode.isNotEmpty)
-                pw.Text('Payment Mode:  $paymentMode', style: pw.TextStyle(fontSize: 9.5, color: PdfColors.grey700)),
-              pw.Container(width: 160, child: pw.Divider()),
-              pw.Text('Total:     $symbol${_fmt(inv['total'])}',
-                  style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold, color: PdfColors.indigo900)),
-              pw.SizedBox(height: 3),
-              pw.Text('Collected: $symbol${_fmt(inv['amount_collected'])}',
-                  style: pw.TextStyle(fontSize: 11, color: PdfColors.green700)),
-            ]),
-          ),
-          // Remarks / Notes
-          if ((inv['remarks']?.toString() ?? '').trim().isNotEmpty) ...[
-            pw.SizedBox(height: 8),
-            pw.Container(
-              width: double.infinity,
-              padding: const pw.EdgeInsets.all(8),
-              decoration: pw.BoxDecoration(
-                color: PdfColors.grey50,
-                border: pw.Border(
-                  left: pw.BorderSide(color: PdfColors.indigo900, width: 3),
-                  top: pw.BorderSide(color: PdfColors.grey300, width: 0.5),
-                  right: pw.BorderSide(color: PdfColors.grey300, width: 0.5),
-                  bottom: pw.BorderSide(color: PdfColors.grey300, width: 0.5),
-                ),
-                borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
-              ),
-              child: pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  pw.Text('REMARKS / NOTES',
-                      style: pw.TextStyle(
-                          fontSize: 8,
-                          fontWeight: pw.FontWeight.bold,
-                          color: PdfColors.indigo900,
-                          letterSpacing: 0.5)),
-                  pw.SizedBox(height: 3),
-                  pw.Text(inv['remarks'].toString().trim(),
-                      style: pw.TextStyle(fontSize: 8.5, color: PdfColors.grey800)),
-                ],
-              ),
-            ),
-          ],
-          pw.Spacer(),
-          pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: pw.CrossAxisAlignment.end,
-            children: [
-              pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  pw.Text('Thank you for choosing $branchName',
-                      style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold, color: PdfColors.indigo900)),
-                  pw.SizedBox(height: 3),
-                  pw.Text('Powered by Mobiz Technologies',
-                      style: pw.TextStyle(fontSize: 8.5, color: PdfColors.grey500)),
-                ],
-              ),
-              pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.center,
-                children: [
-                  if (sealImage != null) ...[
-                    pw.Image(sealImage, width: 95, height: 95, fit: pw.BoxFit.contain),
-                    pw.SizedBox(height: 4),
-                  ],
-                  pw.Container(width: 120, height: 1, color: PdfColors.grey400),
-                  pw.SizedBox(height: 2),
-                  pw.Text('Authorized Signatory', style: pw.TextStyle(fontSize: 8, color: PdfColors.grey600)),
-                ],
-              ),
-            ],
-          ),
-        ],
-      ),
-    ));
-    return pdf;
   }
 
   String _getCleanedWhatsAppNumber(Map<String, dynamic> customer) {
