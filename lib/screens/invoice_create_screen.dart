@@ -445,6 +445,7 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
   bool _addTradingItems = false;
   final List<_TradingItemRow> _tradingRows = [];
   List<dynamic> _availableStockItems = [];
+  bool _allowNegativeStock = false;
 
   // Quick Add Entry bar state for Stock Items
   Map<String, dynamic>? _entryStockItem;
@@ -815,6 +816,7 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
           _isTaxInclusive = formRes['is_tax_inclusive'] == true;
         }
           _availableStockItems = formRes['stock_items'] ?? [];
+          _allowNegativeStock = formRes['allow_negative_stock'] == true;
         }
       } catch (_) {}
 
@@ -5737,7 +5739,7 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
               final stockQty = (item['quantity'] as num?)?.toDouble() ??
                   double.tryParse(item['quantity']?.toString() ?? '') ??
                   0.0;
-              if (stockQty <= 0) return false;
+              if (!_allowNegativeStock && stockQty <= 0) return false;
               final name = (item['item_name'] ?? '').toString().toLowerCase();
               final brand = (item['brand'] ?? '').toString().toLowerCase();
               final group = (item['group_name'] ?? '').toString().toLowerCase();
