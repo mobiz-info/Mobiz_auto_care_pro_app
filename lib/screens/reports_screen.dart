@@ -118,6 +118,14 @@ class ReportsScreen extends StatelessWidget {
       'bg': Color(0xFFEFF6FF),
       'type': 'stock_consumption',
     },
+    {
+      'title': 'Stock Movement Report',
+      'subtitle': 'Opening, Stock In, Out, Closing & Ledger',
+      'icon': Icons.swap_horiz_rounded,
+      'color': Color(0xFF000080),
+      'bg': Color(0xFFEFF6FF),
+      'type': 'stock_movement',
+    },
   ];
 
   static const _daywiseReports = [
@@ -345,10 +353,16 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
   final _selectedPaymentMode = ValueNotifier<String?>(null);
   final _categories = ValueNotifier<List<dynamic>>([]);
   final _selectedCategory = ValueNotifier<String?>(null);
+  final _showMovementLedger = ValueNotifier<bool>(false);
+  final _selectedMovementStockId = ValueNotifier<String?>(null);
 
   @override
   void initState() {
     super.initState();
+    if (widget.reportType == 'stock_movement') {
+      final now = DateTime.now();
+      _fromDate.value = DateTime(now.year, now.month, 1);
+    }
     _loadBranches();
     _load();
   }
@@ -366,6 +380,8 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
     _selectedPaymentMode.dispose();
     _categories.dispose();
     _selectedCategory.dispose();
+    _showMovementLedger.dispose();
+    _selectedMovementStockId.dispose();
     super.dispose();
   }
 
@@ -466,6 +482,14 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
             break;
           case 'stock_consumption':
             res = await ApiService.getStockConsumptionReport(
+              token,
+              _fromStr,
+              _toStr,
+              branchId: _selectedBranchId.value,
+            );
+            break;
+          case 'stock_movement':
+            res = await ApiService.getStockMovementReport(
               token,
               _fromStr,
               _toStr,
@@ -710,6 +734,18 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
           _pdfSummaryItem('Trading Qty', '${d['trading_qty']}'),
         ];
         break;
+      case 'stock_movement':
+        final isBranch = d['is_branch_filtered'] == true;
+        items = [
+          if (!isBranch) _pdfSummaryItem('Opening', '${d['total_opening_qty']}'),
+          _pdfSummaryItem('Stock In (+)', '+${d['total_in_qty']}'),
+          _pdfSummaryItem('Stock Out (-)', '-${d['total_out_qty']}'),
+          _pdfSummaryItem(
+            isBranch ? 'Net Change' : 'Closing',
+            isBranch ? '${d['summary']?['total_net_change'] ?? 0}' : '${d['total_closing_qty']}',
+          ),
+        ];
+        break;
     }
 
     return pw.Row(
@@ -932,6 +968,19 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
             r['usage_type'] ?? '',
             '${r['qty']} ${r['unit'] ?? ''}',
             'Rs. ${_fmt(r['total_amount'])}',
+          ]);
+        }
+        break;
+      case 'stock_movement':
+        headers = ['Item', 'Opening', 'In (+)', 'Out (-)', 'Closing', 'Value'];
+        for (var r in rows) {
+          data.add([
+            '${r['item_name'] ?? ''} (${r['unit'] ?? ''})',
+            '${r['opening_qty'] ?? 0}',
+            '+${r['total_in_qty'] ?? 0}',
+            '-${r['total_out_qty'] ?? 0}',
+            '${r['closing_qty'] ?? 0}',
+            _fmt(r['closing_value']),
           ]);
         }
         break;
@@ -1333,6 +1382,9 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
 
   Widget _buildSingleBody() {
     final d = _data.value!;
+    if (widget.reportType == 'stock_movement') {
+      return _buildStockMovementBody(d);
+    }
     final rows = d['rows'] as List<dynamic>;
     return Column(
       children: [
@@ -1857,6 +1909,34 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
             'label': 'Trading Qty',
             'value': '${d['trading_qty']}',
             'color': const Color(0xFF059669),
+          },
+        ];
+        break;
+      case 'stock_movement':
+        final isBranch = d['is_branch_filtered'] == true;
+        items = [
+          if (!isBranch)
+            {
+              'label': 'Opening',
+              'value': '${d['total_opening_qty']}',
+              'color': const Color(0xFF1E293B),
+            },
+          {
+            'label': 'Stock In',
+            'value': '+${d['total_in_qty']}',
+            'color': const Color(0xFF059669),
+          },
+          {
+            'label': 'Stock Out',
+            'value': '-${d['total_out_qty']}',
+            'color': const Color(0xFFDC2626),
+          },
+          {
+            'label': isBranch ? 'Net Change' : 'Closing',
+            'value': isBranch
+                ? '${d['summary']?['total_net_change'] ?? 0}'
+                : '${d['total_closing_qty']}',
+            'color': const Color(0xFF000080),
           },
         ];
         break;
@@ -2635,6 +2715,303 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
           _rowItemDetail('Date', row['date']),
           _rowItemDetail('Quantity', '${row['qty']} ${row['unit'] ?? ''}'),
           _rowItemDetail('Total Amount', 'Rs. ${_fmt(row['total_amount'])}'),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStockMovementBody(Map<String, dynamic> d) {
+    final summaryRows = d['rows'] as List<dynamic>? ?? [];
+    final allLedger = d['ledger_rows'] as List<dynamic>? ?? [];
+    final isBranch = d['is_branch_filtered'] == true;
+
+    return Column(
+      children: [
+        _buildSummaryBar(),
+        ValueListenableBuilder<bool>(
+          valueListenable: _showMovementLedger,
+          builder: (context, isLedger, _) {
+            return ValueListenableBuilder<String?>(
+              valueListenable: _selectedMovementStockId,
+              builder: (context, selectedId, _) {
+                final activeRows = isLedger
+                    ? (selectedId == null
+                        ? allLedger
+                        : allLedger
+                            .where((r) => r['stock_id']?.toString() == selectedId)
+                            .toList())
+                    : summaryRows;
+
+                return Expanded(
+                  child: Column(
+                    children: [
+                      Container(
+                        color: Colors.white,
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                        child: Column(
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: GestureDetector(
+                                    onTap: () {
+                                      _showMovementLedger.value = false;
+                                      _selectedMovementStockId.value = null;
+                                    },
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(vertical: 10),
+                                      decoration: BoxDecoration(
+                                        color: !isLedger
+                                            ? const Color(0xFF000080)
+                                            : Colors.grey.shade100,
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      alignment: Alignment.center,
+                                      child: Text(
+                                        'Summary (${summaryRows.length})',
+                                        style: GoogleFonts.inter(
+                                          fontSize: 12.sp,
+                                          fontWeight: FontWeight.w700,
+                                          color: !isLedger
+                                              ? Colors.white
+                                              : const Color(0xFF475569),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: GestureDetector(
+                                    onTap: () => _showMovementLedger.value = true,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(vertical: 10),
+                                      decoration: BoxDecoration(
+                                        color: isLedger
+                                            ? const Color(0xFF000080)
+                                            : Colors.grey.shade100,
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      alignment: Alignment.center,
+                                      child: Text(
+                                        'Ledger (${allLedger.length})',
+                                        style: GoogleFonts.inter(
+                                          fontSize: 12.sp,
+                                          fontWeight: FontWeight.w700,
+                                          color: isLedger
+                                              ? Colors.white
+                                              : const Color(0xFF475569),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (isLedger && selectedId != null)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: Align(
+                                  alignment: Alignment.centerRight,
+                                  child: GestureDetector(
+                                    onTap: () => _selectedMovementStockId.value = null,
+                                    child: Text(
+                                      'Show all items',
+                                      style: GoogleFonts.inter(
+                                        fontSize: 12.sp,
+                                        fontWeight: FontWeight.w700,
+                                        color: const Color(0xFF000080),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        child: activeRows.isEmpty
+                            ? Center(
+                                child: Text(
+                                  context.tr('No data for this period'),
+                                  style: GoogleFonts.inter(
+                                    color: Colors.grey.shade400,
+                                    fontSize: 15.sp,
+                                  ),
+                                ),
+                              )
+                            : ListView.builder(
+                                padding: const EdgeInsets.all(16),
+                                itemCount: activeRows.length,
+                                itemBuilder: (ctx, i) {
+                                  final r = activeRows[i] as Map<String, dynamic>;
+                                  return isLedger
+                                      ? _buildStockMovementLedgerRow(r)
+                                      : _buildStockMovementRow(r, isBranch);
+                                },
+                              ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildStockMovementRow(Map<String, dynamic> row, bool isBranch) {
+    final currencySymbol = context.read<AuthProvider>().currencySymbol;
+    return GestureDetector(
+      onTap: () {
+        _selectedMovementStockId.value = row['stock_id']?.toString();
+        _showMovementLedger.value = true;
+      },
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Colors.grey.shade200),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        row['item_name']?.toString() ?? 'Item',
+                        style: GoogleFonts.inter(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14.sp,
+                          color: const Color(0xFF1E293B),
+                        ),
+                      ),
+                      Text(
+                        '${row['group_name'] ?? 'General'} • ${row['unit'] ?? ''}',
+                        style: GoogleFonts.inter(
+                          fontSize: 11.sp,
+                          color: Colors.grey.shade600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF000080).withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    isBranch
+                        ? 'Net: ${row['net_change']}'
+                        : 'Closing: ${row['closing_qty']}',
+                    style: GoogleFonts.inter(
+                      fontSize: 12.sp,
+                      fontWeight: FontWeight.w800,
+                      color: const Color(0xFF000080),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                if (!isBranch)
+                  Expanded(
+                    child: _movementMiniMetric('Opening', '${row['opening_qty']}', const Color(0xFF334155)),
+                  ),
+                Expanded(
+                  child: _movementMiniMetric('In (+)', '+${row['total_in_qty']}', const Color(0xFF059669)),
+                ),
+                Expanded(
+                  child: _movementMiniMetric('Out (-)', '-${row['total_out_qty']}', const Color(0xFFDC2626)),
+                ),
+                if (!isBranch)
+                  Expanded(
+                    child: _movementMiniMetric('Value', '$currencySymbol${_fmt(row['closing_value'])}', const Color(0xFF000080)),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _movementMiniMetric(String label, String value, Color color) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: GoogleFonts.inter(fontSize: 10.sp, color: Colors.grey.shade500)),
+        const SizedBox(height: 2),
+        Text(value, style: GoogleFonts.inter(fontSize: 12.sp, fontWeight: FontWeight.w700, color: color)),
+      ],
+    );
+  }
+
+  Widget _buildStockMovementLedgerRow(Map<String, dynamic> row) {
+    final isIn = row['direction'] == 'IN';
+    final badgeColor = isIn ? const Color(0xFF059669) : const Color(0xFFDC2626);
+    final currencySymbol = context.read<AuthProvider>().currencySymbol;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.grey.shade200),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Text(
+                  row['item_name']?.toString() ?? 'Item',
+                  style: GoogleFonts.inter(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14.sp,
+                    color: const Color(0xFF1E293B),
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: badgeColor.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  '${isIn ? '+' : '-'}${row['qty']} ${row['unit'] ?? ''}',
+                  style: GoogleFonts.inter(
+                    fontSize: 12.sp,
+                    fontWeight: FontWeight.w800,
+                    color: badgeColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          _rowItemDetail('Date', row['date']),
+          _rowItemDetail('Source', row['source']),
+          _rowItemDetail('Ref / Notes', row['reference']),
+          _rowItemDetail('Branch', row['branch_name']),
+          _rowItemDetail('Amount', '$currencySymbol${_fmt(row['amount'])}'),
         ],
       ),
     );

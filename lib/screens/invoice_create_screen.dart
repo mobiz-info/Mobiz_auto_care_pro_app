@@ -1,5 +1,10 @@
+import 'dart:convert';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import '../providers/language_provider.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
@@ -8,62 +13,6 @@ import '../providers/auth_provider.dart';
 import '../config/country_config.dart';
 import '../services/api_service.dart';
 import 'invoice_view_screen.dart';
-
-class _OilItemRow {
-  String? selectedOilCategory;
-  String? selectedOilProductId;
-  int? selectedOilRunKm;
-  double? oilPricePerLitre;
-  bool isLoadingOilPrice = false;
-  final TextEditingController oilLitresController = TextEditingController();
-
-  double get oilLitres => double.tryParse(oilLitresController.text) ?? 0.0;
-  double get lineTotal => (oilPricePerLitre ?? 0.0) * oilLitres;
-
-  void dispose() {
-    oilLitresController.dispose();
-  }
-}
-
-
-// ── Battery itemized row for battery replacement ──────────────────────────────
-class _BatteryItemRow {
-  String? selectedBatteryId;
-  String makeName = '';
-  String ampereName = '';
-  String segmentName = '';
-  double warrantyYears = 1.0;
-  double defaultPrice = 0.0;
-  final TextEditingController priceController = TextEditingController();
-  final TextEditingController warrantyController = TextEditingController();
-  final TextEditingController qtyController = TextEditingController(text: '1');
-
-  _BatteryItemRow({
-    this.selectedBatteryId,
-    this.makeName = '',
-    this.ampereName = '',
-    this.segmentName = '',
-    this.warrantyYears = 1.0,
-    double initialPrice = 0.0,
-  }) {
-    defaultPrice = initialPrice;
-    priceController.text = initialPrice > 0
-        ? initialPrice.toStringAsFixed(2)
-        : '0.00';
-    warrantyController.text = warrantyYears.toString();
-  }
-
-  double get price => double.tryParse(priceController.text) ?? defaultPrice;
-  int get quantity => int.tryParse(qtyController.text) ?? 1;
-  double get lineTotal => price * quantity;
-  String get displayName => '$makeName $ampereName ($segmentName)';
-
-  void dispose() {
-    priceController.dispose();
-    warrantyController.dispose();
-    qtyController.dispose();
-  }
-}
 
 // ── Trading/Stock Itemized row for inventory/stock items ──────────────────────
 class _TradingItemRow {
@@ -141,36 +90,14 @@ class _ServiceRow {
   // ── Category-specific Inputs ──
   String get serviceCategory => service['service_type_slug']?.toString() ?? '';
 
-  // Oil Change (Itemized List - defaults to 1 item)
-  final List<_OilItemRow> oilItems = [_OilItemRow()];
-  bool oilFilterChanged = false;
-  String? selectedOilFilterId;
-  double oilFilterPrice = 0.0;
-  int? selectedOilFilterRunKm;
+  // Oil Change
   final TextEditingController odometerController = TextEditingController();
   final TextEditingController nextOilChangeKmController =
       TextEditingController();
 
-  double get oilTotalCharge {
-    if (serviceCategory != 'oil_change') return 0.0;
-    final itemsCharge = oilItems.fold(0.0, (sum, item) => sum + item.lineTotal);
-    return itemsCharge + oilFilterPrice;
-  }
-
   // Tyre Change
   final TextEditingController nextTyreChangeKmController =
       TextEditingController();
-
-  // Battery Change (Itemized List)
-  final List<_BatteryItemRow> batteryItems = [];
-
-  double get batteryTotalCharge {
-    if (serviceCategory != 'battery_change' &&
-        serviceCategory != 'battery' &&
-        !serviceName.toLowerCase().contains('battery'))
-      return 0.0;
-    return batteryItems.fold(0.0, (sum, item) => sum + item.lineTotal);
-  }
 
   // Wheel Alignment
   bool alignmentDone = true;
@@ -187,8 +114,6 @@ class _ServiceRow {
   // Auto Insurance Expiry Date & Reminders
   DateTime? insuranceExpiryDate;
   bool isInsuranceDateInitialized = false;
-  String? selectedInsuranceCompanyId;
-  String? selectedInsuranceCompanyName;
 
   bool get isInsuranceCategory {
     final cat = serviceCategory.toLowerCase();
@@ -309,11 +234,7 @@ class _ServiceRow {
     final odo = int.tryParse(odometerController.text) ?? 0;
     if (odo > 0) {
       if (serviceCategory == 'oil_change') {
-        final firstOilRunKm = oilItems.isNotEmpty
-            ? oilItems.first.selectedOilRunKm
-            : null;
-        final runKm = selectedOilFilterRunKm ?? firstOilRunKm ?? 5000;
-        nextOilChangeKmController.text = (odo + runKm).toString();
+        nextOilChangeKmController.text = (odo + 5000).toString();
       }
       if (serviceCategory == 'tyre_change') {
         nextTyreChangeKmController.text = (odo + 40000).toString();
@@ -329,17 +250,7 @@ class _ServiceRow {
     return (service['rate'] as num?)?.toDouble() ?? 0.0;
   }
 
-  double get subtotal {
-    double base = rate * qty;
-    if (serviceCategory == 'oil_change') {
-      base += oilTotalCharge;
-    } else if (serviceCategory == 'battery_change' ||
-        serviceCategory == 'battery' ||
-        serviceName.toLowerCase().contains('battery')) {
-      base += batteryTotalCharge;
-    }
-    return base;
-  }
+  double get subtotal => rate * qty;
 
   double get effectiveDiscount {
     if (selectedScheme != null) return schemeDiscount;
@@ -358,9 +269,6 @@ class _ServiceRow {
     customRateController.dispose();
     voucherController.dispose();
     discountController.dispose();
-    for (final item in oilItems) {
-      item.dispose();
-    }
     odometerController.removeListener(_onOdometerChanged);
     odometerController.dispose();
     nextOilChangeKmController.dispose();
@@ -424,17 +332,40 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
   // Selected extras
   final List<Map<String, dynamic>> _selectedExtras = [];
 
-  // Oil Products, Oil Filters, Tyre Brands, Tyres, Batteries and Enabled Categories
-  List<dynamic> _oilProducts = [];
-  List<dynamic> _oilFilters = [];
-  List<dynamic> _insuranceCompanies = [];
-  List<dynamic> _batteries = [];
+  // Enabled Categories
   List<dynamic> _enabledCategories = [];
   String _selectedCategoryFilter = 'all';
 
   // Branch invoice customisation settings
   bool _oilChangeOdometerRequired = true;
   bool _oilChangeReminderRequired = true;
+  bool _hasWhatsAppSetting = false;
+  bool _sendInvoiceViaWhatsapp = false;
+  List<Map<String, dynamic>> _smokeTestValidityOptions = [
+    {'months': 3, 'days': 90, 'label': '3 Months'},
+    {'months': 6, 'days': 180, 'label': '6 Months'},
+    {'months': 12, 'days': 365, 'label': '1 Year'},
+    {'months': 24, 'days': 730, 'label': '2 Years'},
+    {'months': 36, 'days': 1095, 'label': '3 Years'},
+  ];
+
+  int _getSmokeTestDays(int months) {
+    for (final opt in _smokeTestValidityOptions) {
+      if (opt['months'] == months) {
+        final d = opt['days'];
+        if (d is int && d > 0) return d;
+      }
+    }
+    return (months % 12 == 0) ? (months ~/ 12) * 365 : months * 30;
+  }
+
+  String _formatSmokeTestValidityLabel(int months) {
+    if (months % 12 == 0) {
+      final y = months ~/ 12;
+      return '$y ${y == 1 ? 'Year' : 'Years'}';
+    }
+    return '$months ${months == 1 ? 'Month' : 'Months'}';
+  }
 
   // Branch Staff State
   bool _addStaffs = false;
@@ -464,9 +395,15 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
 
   // Checkbox section flags
   bool _addExtras = false;
-  bool _addRemarks = false;
   bool _showWarrantyInPdf = false;
   final TextEditingController _remarksController = TextEditingController();
+  bool _enableInvoiceSignatures = false;
+  Uint8List? _supervisorSigBytes;
+  Uint8List? _customerSigBytes;
+  String _existingSupervisorSigUrl = '';
+  String _existingCustomerSigUrl = '';
+  bool _supervisorSigCleared = false;
+  bool _customerSigCleared = false;
   bool _addCustomReminders = false;
   final List<TextEditingController> _reminderDaysControllers = [];
 
@@ -477,6 +414,11 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
   bool _usePercentageDiscount = false; // false = Amount, true = Percentage
   final TextEditingController _additionalDiscountController =
       TextEditingController(text: '0');
+  bool _enableCustomFinalTotal = false;
+  final TextEditingController _customFinalTotalController =
+      TextEditingController();
+  bool _isApplyingCustomFinalTotal = false;
+  double? _lastCustomFinalTotalAppliedGrandTotal;
 
   // Payment mode selection state
   String _selectedPaymentMode =
@@ -635,6 +577,10 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
       _selectedPaymentMode = 'cash';
     }
     _additionalDiscountController.addListener(() {
+      if (!_isApplyingCustomFinalTotal &&
+          _customFinalTotalController.text.isNotEmpty) {
+        _customFinalTotalController.clear();
+      }
       _syncAmountCollected();
       _updateUi();
     });
@@ -686,6 +632,7 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
     }
     _amountCollectedController.dispose();
     _additionalDiscountController.dispose();
+    _customFinalTotalController.dispose();
     super.dispose();
   }
 
@@ -700,17 +647,6 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
         isDirectSale: widget.isDirectSale,
       );
       final extRes = await ApiService.getExtrasList(token);
-
-      Map<String, dynamic>? oilRes;
-      Map<String, dynamic>? filterRes;
-      Map<String, dynamic>? batteryRes;
-      Map<String, dynamic>? insuranceCompaniesRes;
-      try {
-        oilRes = await ApiService.getOilProducts(token);
-        filterRes = await ApiService.getOilFilters(token);
-        batteryRes = await ApiService.getBatteries(token);
-        insuranceCompaniesRes = await ApiService.getInsuranceCompanies(token);
-      } catch (_) {}
 
       if (svcRes['success'] == true) {
         if (widget.vehicle != null &&
@@ -771,6 +707,35 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
           _oilChangeReminderRequired =
               svcRes['oil_change_reminder_required'] == true;
         }
+        _hasWhatsAppSetting = svcRes['has_whatsapp_setting'] == true;
+        _enableInvoiceSignatures = svcRes['enable_invoice_signatures'] == true;
+        _enableCustomFinalTotal = svcRes['enable_custom_final_total'] == true;
+        if (widget.invoiceToEdit == null) {
+          _sendInvoiceViaWhatsapp =
+              _hasWhatsAppSetting &&
+              (svcRes['send_invoice_via_whatsapp'] == true);
+        }
+        final rawValidityOpts = svcRes['smoke_test_validity_options'];
+        if (rawValidityOpts is List && rawValidityOpts.isNotEmpty) {
+          final parsed = <Map<String, dynamic>>[];
+          for (final item in rawValidityOpts) {
+            if (item is Map) {
+              final m = int.tryParse(item['months']?.toString() ?? '');
+              if (m != null && m > 0) {
+                parsed.add({
+                  'months': m,
+                  'days': int.tryParse(item['days']?.toString() ?? '') ??
+                      ((m % 12 == 0) ? (m ~/ 12) * 365 : m * 30),
+                  'label': (item['label'] ?? _formatSmokeTestValidityLabel(m))
+                      .toString(),
+                });
+              }
+            }
+          }
+          if (parsed.isNotEmpty) {
+            _smokeTestValidityOptions = parsed;
+          }
+        }
         if (svcRes['is_tax_inclusive'] != null) {
           _isTaxInclusive = svcRes['is_tax_inclusive'] == true;
         }
@@ -789,18 +754,6 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
       if (extRes['success'] == true) {
         _availableExtras = extRes['extras'] ?? [];
       }
-      if (oilRes != null && oilRes['success'] == true) {
-        _oilProducts = oilRes['oil_products'] ?? [];
-      }
-      if (filterRes != null && filterRes['success'] == true) {
-        _oilFilters = filterRes['oil_filters'] ?? [];
-      }
-      if (batteryRes != null && batteryRes['success'] == true) {
-        _batteries = batteryRes['batteries'] ?? [];
-      }
-      if (insuranceCompaniesRes != null && insuranceCompaniesRes['success'] == true) {
-        _insuranceCompanies = insuranceCompaniesRes['insurance_companies'] ?? [];
-      }
       try {
         final staffRes = await ApiService.getStaffList(token);
         if (staffRes['success'] == true) {
@@ -817,6 +770,11 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
         }
           _availableStockItems = formRes['stock_items'] ?? [];
           _allowNegativeStock = formRes['allow_negative_stock'] == true;
+          if (svcRes['enable_custom_final_total'] == null &&
+              formRes['enable_custom_final_total'] != null) {
+            _enableCustomFinalTotal =
+                formRes['enable_custom_final_total'] == true;
+          }
         }
       } catch (_) {}
 
@@ -855,11 +813,22 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
         }
         if (editInv['remarks'] != null &&
             editInv['remarks'].toString().trim().isNotEmpty) {
-          _addRemarks = true;
           _remarksController.text = editInv['remarks'].toString();
         }
         if (editInv['show_warranty_in_pdf'] == true) {
           _showWarrantyInPdf = true;
+        }
+        _existingSupervisorSigUrl =
+            (editInv['supervisor_signature_url'] ?? '').toString().trim();
+        _existingCustomerSigUrl =
+            (editInv['customer_signature_url'] ?? '').toString().trim();
+        if (editInv['customisation'] is Map &&
+            editInv['customisation']['enable_invoice_signatures'] == true) {
+          _enableInvoiceSignatures = true;
+        }
+        if (editInv['customisation'] is Map &&
+            editInv['customisation']['enable_custom_final_total'] == true) {
+          _enableCustomFinalTotal = true;
         }
         final existingServices =
             editInv['services'] as List<dynamic>? ??
@@ -1297,6 +1266,12 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
   void _syncAmountCollected() {
     // Don't auto-overwrite during initial load of existing invoice
     if (_isLoading) return;
+    if (!_isApplyingCustomFinalTotal &&
+        _lastCustomFinalTotalAppliedGrandTotal != null &&
+        (total - _lastCustomFinalTotalAppliedGrandTotal!).abs() > 0.05) {
+      _customFinalTotalController.clear();
+      _lastCustomFinalTotalAppliedGrandTotal = null;
+    }
     if (_selectedSalesType == 'credit') {
       _amountCollectedController.text = '0';
       return;
@@ -1352,7 +1327,7 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
         c.dispose();
       }
       _reminderDaysControllers.clear();
-    } else if (_hasWheelAlignmentService ||
+    } else if ((_hasWheelAlignmentService && _oilChangeReminderRequired) ||
         (_hasOilChangeService && _oilChangeReminderRequired) ||
         _hasInsuranceService) {
       _addCustomReminders = true;
@@ -1490,37 +1465,40 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
         return;
       }
 
-      // Mandatory validation for Wheel Alignment details
+      // Validation for Wheel Alignment details
       if (row.isWheelAlignmentCategory) {
         final odoStr = row.odometerController.text.trim();
         final nextKmStr = row.nextAlignmentKmController.text.trim();
-        if (odoStr.isEmpty ||
-            int.tryParse(odoStr) == null ||
-            int.tryParse(odoStr)! <= 0) {
-          _snack(
-            context.tr(
-              'Please enter Current Odometer (KM) for Wheel Alignment',
-            ),
-            isError: true,
-          );
-          return;
-        }
-        if (nextKmStr.isEmpty ||
-            int.tryParse(nextKmStr) == null ||
-            int.tryParse(nextKmStr)! <= 0) {
-          _snack(
-            context.tr(
-              'Please enter Next Alignment Due (KM) for Wheel Alignment',
-            ),
-            isError: true,
-          );
-          return;
+        if (_oilChangeOdometerRequired) {
+          if (odoStr.isEmpty ||
+              int.tryParse(odoStr) == null ||
+              int.tryParse(odoStr)! <= 0) {
+            _snack(
+              context.tr(
+                'Please enter Current Odometer (KM) for Wheel Alignment',
+              ),
+              isError: true,
+            );
+            return;
+          }
+          if (nextKmStr.isEmpty ||
+              int.tryParse(nextKmStr) == null ||
+              int.tryParse(nextKmStr)! <= 0) {
+            _snack(
+              context.tr(
+                'Please enter Next Alignment Due (KM) for Wheel Alignment',
+              ),
+              isError: true,
+            );
+            return;
+          }
         }
 
-        if (!_addCustomReminders ||
-            !_reminderDaysControllers.any(
-              (c) => (int.tryParse(c.text.trim()) ?? 0) > 0,
-            )) {
+        if (_oilChangeReminderRequired &&
+            (!_addCustomReminders ||
+                !_reminderDaysControllers.any(
+                  (c) => (int.tryParse(c.text.trim()) ?? 0) > 0,
+                ))) {
           _snack(
             context.tr(
               'Please enter at least one valid Custom Reminder Day for Wheel Alignment',
@@ -1574,7 +1552,7 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
       }
 
       // Validation for Tyre Change details
-      if (row.serviceCategory == 'tyre_change') {
+      if (row.serviceCategory == 'tyre_change' && _oilChangeOdometerRequired) {
         final odoStr = row.odometerController.text.trim();
         final nextKmStr = row.nextTyreChangeKmController.text.trim();
         if (odoStr.isEmpty ||
@@ -1620,38 +1598,8 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
         ..._rows.map((r) {
           Map<String, dynamic>? detail;
           if (r.serviceCategory == 'oil_change') {
-            final mappedOilItems = r.oilItems.map((item) {
-              final p = _oilProducts.firstWhere(
-                (o) => o['id'] == item.selectedOilProductId,
-                orElse: () => <String, dynamic>{},
-              );
-              return {
-                'category': item.selectedOilCategory ?? 'Engine Oil',
-                'oil_product_id': item.selectedOilProductId,
-                'oil_product': p,
-                'oil_litres_used': item.oilLitres,
-                'price_per_litre': item.oilPricePerLitre ?? 0.0,
-                'line_total': item.lineTotal,
-                'oil_run_km': item.selectedOilRunKm,
-              };
-            }).toList();
-
-            final firstItem = r.oilItems.first;
-            final firstP = _oilProducts.firstWhere(
-              (item) => item['id'] == firstItem.selectedOilProductId,
-              orElse: () => <String, dynamic>{},
-            );
-
             detail = {
               'service_category': 'oil_change',
-              'oil_items': mappedOilItems,
-              'oil_product_id': firstItem.selectedOilProductId,
-              'oil_product': firstP,
-              'oil_litres_used': firstItem.oilLitres,
-              'total_oil_charge': r.oilTotalCharge,
-              'oil_filter_changed': r.oilFilterChanged,
-              'oil_filter_id': r.selectedOilFilterId,
-              'oil_filter_price': r.oilFilterPrice,
               'odometer_at_service': int.tryParse(r.odometerController.text),
               'next_oil_change_km': int.tryParse(
                 r.nextOilChangeKmController.text,
@@ -1704,10 +1652,6 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
               'service_category': 'auto_insurance',
               'insurance_expiry_date':
                   "${expiry.year}-${expiry.month.toString().padLeft(2, '0')}-${expiry.day.toString().padLeft(2, '0')}",
-              if (r.selectedInsuranceCompanyId != null)
-                'insurance_company_id': r.selectedInsuranceCompanyId,
-              if (r.selectedInsuranceCompanyName != null)
-                'insurance_company_name': r.selectedInsuranceCompanyName,
             };
           }
           final unitRate = r.qty > 0 ? (r.subtotal / r.qty) : r.rate;
@@ -1722,10 +1666,6 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
                   '${(r.insuranceExpiryDate ?? _selectedInvoiceDate.add(const Duration(days: 365))).year}-'
                   '${(r.insuranceExpiryDate ?? _selectedInvoiceDate.add(const Duration(days: 365))).month.toString().padLeft(2, '0')}-'
                   '${(r.insuranceExpiryDate ?? _selectedInvoiceDate.add(const Duration(days: 365))).day.toString().padLeft(2, '0')}',
-              if (r.selectedInsuranceCompanyId != null)
-                'insurance_company_id': r.selectedInsuranceCompanyId,
-              if (r.selectedInsuranceCompanyName != null)
-                'insurance_company_name': r.selectedInsuranceCompanyName,
             },
             if (detail != null) 'service_detail': detail,
           };
@@ -1866,8 +1806,15 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
         'services': services,
         'trading_items': tradingItemsPayload,
         'show_warranty_in_pdf': _hasDetailingService && _showWarrantyInPdf,
-        if (_addRemarks && _remarksController.text.trim().isNotEmpty)
-          'remarks': _remarksController.text.trim(),
+        'remarks': _remarksController.text.trim(),
+        if (_enableInvoiceSignatures && _supervisorSigBytes != null)
+          'supervisor_signature_base64': base64Encode(_supervisorSigBytes!)
+        else if (_enableInvoiceSignatures && _supervisorSigCleared)
+          'supervisor_signature_base64': '',
+        if (_enableInvoiceSignatures && _customerSigBytes != null)
+          'customer_signature_base64': base64Encode(_customerSigBytes!)
+        else if (_enableInvoiceSignatures && _customerSigCleared)
+          'customer_signature_base64': '',
         if (_addStaffs && _selectedStaffs.isNotEmpty)
           'staff_ids': _selectedStaffs.map((s) => s['id']).toList(),
         if (_addStaffs && _selectedStaffs.isNotEmpty)
@@ -1877,6 +1824,8 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
         if (customRemindersPayload.isNotEmpty) 'reminders_enabled': true,
         if (customRemindersPayload.isNotEmpty)
           'reminders': customRemindersPayload,
+        if (widget.invoiceToEdit == null)
+          'send_whatsapp': _hasWhatsAppSetting ? _sendInvoiceViaWhatsapp : false,
         if (widget.bookingId != null) 'booking_id': widget.bookingId,
         if (primarySchemeId != null) 'scheme_id': primarySchemeId,
         if (primaryVoucherId != null) 'voucher_id': primaryVoucherId,
@@ -2131,14 +2080,19 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
                         _extrasCard(),
                         const SizedBox(height: 16),
                       ],
-                      _remarksCard(),
                       if (_hasDetailingService) ...[
-                        const SizedBox(height: 16),
                         _warrantyPdfCheckboxCard(),
+                        const SizedBox(height: 16),
                       ],
                       if (_rows.isNotEmpty) ...[
-                        const SizedBox(height: 16),
                         _customRemindersCard(),
+                        const SizedBox(height: 16),
+                      ],
+                      _remarksCard(),
+                      const SizedBox(height: 16),
+                      if (_enableInvoiceSignatures) ...[
+                        _signaturesCard(),
+                        const SizedBox(height: 16),
                       ],
 
                       if (_availableTaxes.isNotEmpty) ...[
@@ -2158,7 +2112,12 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
                         const SizedBox(height: 16),
                         if (_selectedSalesType == 'cash') ...[
                           _paymentModeField(),
-                          const SizedBox(height: 24),
+                          const SizedBox(height: 16),
+                        ],
+                        if (widget.invoiceToEdit == null &&
+                            _hasWhatsAppSetting) ...[
+                          _sendWhatsAppSwitchCard(),
+                          const SizedBox(height: 16),
                         ],
                         _saveBtn(),
                         const SizedBox(height: 24),
@@ -3114,101 +3073,6 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
             ),
             const SizedBox(height: 14),
 
-            // ── Insurance Company Dropdown ─────────────────────────
-            Row(
-              children: [
-                const Icon(
-                  Icons.business_outlined,
-                  color: Color(0xFF000080),
-                  size: 20,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  context.tr('Insurance Company'),
-                  style: GoogleFonts.inter(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 12.sp,
-                    color: const Color(0xFF000080),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            DropdownButtonFormField<String>(
-              isExpanded: true,
-              value: row.selectedInsuranceCompanyId,
-              decoration: InputDecoration(
-                hintText: context.tr('-- Select Insurance Company --'),
-                hintStyle: GoogleFonts.inter(
-                  fontSize: 13.sp,
-                  color: Colors.grey.shade500,
-                ),
-                isDense: true,
-                filled: true,
-                fillColor: Colors.white,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  borderSide: BorderSide(color: Colors.grey.shade300),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  borderSide: BorderSide(color: Colors.grey.shade300),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  borderSide: const BorderSide(color: Color(0xFF000080)),
-                ),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-              ),
-              items: [
-                DropdownMenuItem<String>(
-                  value: null,
-                  child: Text(
-                    context.tr('-- Select Insurance Company --'),
-                    style: GoogleFonts.inter(
-                      fontSize: 13.sp,
-                      color: Colors.grey.shade600,
-                    ),
-                  ),
-                ),
-                ..._insuranceCompanies.map<DropdownMenuItem<String>>((c) {
-                  final id = c['id']?.toString() ?? '';
-                  final name = c['name']?.toString() ?? '';
-                  return DropdownMenuItem<String>(
-                    value: id,
-                    child: Text(
-                      name,
-                      style: GoogleFonts.inter(
-                        fontSize: 13.sp,
-                        fontWeight: FontWeight.w600,
-                        color: const Color(0xFF0F172A),
-                      ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  );
-                }),
-              ],
-              onChanged: (val) {
-                setState(() {
-                  row.selectedInsuranceCompanyId = val;
-                  if (val != null) {
-                    final found = _insuranceCompanies.firstWhere(
-                      (c) => c['id']?.toString() == val,
-                      orElse: () => null,
-                    );
-                    row.selectedInsuranceCompanyName =
-                        found != null ? found['name']?.toString() : null;
-                  } else {
-                    row.selectedInsuranceCompanyName = null;
-                  }
-                });
-              },
-            ),
-            const SizedBox(height: 14),
-
             Row(
               children: [
                 const Icon(
@@ -3617,7 +3481,9 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
                       fontWeight: FontWeight.w600,
                     ),
                     decoration: InputDecoration(
-                      labelText: '${context.tr("Current Odometer (KM)")} *',
+                      labelText: _oilChangeOdometerRequired
+                          ? '${context.tr("Current Odometer (KM)")} *'
+                          : '${context.tr("Current Odometer (KM)")} (${context.tr("Optional")})',
                       hintText: 'e.g. 10000',
                       isDense: true,
                       filled: true,
@@ -3639,7 +3505,9 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
                       color: const Color(0xFF000080),
                     ),
                     decoration: InputDecoration(
-                      labelText: '${context.tr("Next Tyre Change (KM)")} *',
+                      labelText: _oilChangeOdometerRequired
+                          ? '${context.tr("Next Tyre Change (KM)")} *'
+                          : '${context.tr("Next Tyre Change (KM)")} (${context.tr("Optional")})',
                       hintText: 'e.g. 50000',
                       isDense: true,
                       filled: true,
@@ -3753,7 +3621,9 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
                         fontWeight: FontWeight.w600,
                       ),
                       decoration: InputDecoration(
-                        labelText: '${context.tr("Current Odometer (KM)")} *',
+                        labelText: _oilChangeOdometerRequired
+                            ? '${context.tr("Current Odometer (KM)")} *'
+                            : '${context.tr("Current Odometer (KM)")} (${context.tr("Optional")})',
                         hintText: 'e.g. 10000',
                         isDense: true,
                         filled: true,
@@ -3775,7 +3645,9 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
                         color: Colors.indigo.shade900,
                       ),
                       decoration: InputDecoration(
-                        labelText: '${context.tr("Next Alignment Due (KM)")} *',
+                        labelText: _oilChangeOdometerRequired
+                            ? '${context.tr("Next Alignment Due (KM)")} *'
+                            : '${context.tr("Next Alignment Due (KM)")} (${context.tr("Optional")})',
                         hintText: 'e.g. 15000',
                         isDense: true,
                         filled: true,
@@ -3824,16 +3696,21 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
         row.isSmokeTestPeriodInitialized = true;
       }
       final validityMonths = row.smokeTestPeriodMonths;
+      final days = _getSmokeTestDays(validityMonths);
 
-      final int days;
-      if (validityMonths == 3) {
-        days = 90;
-      } else if (validityMonths == 6) {
-        days = 180;
-      } else if (validityMonths == 36) {
-        days = 1095;
-      } else {
-        days = 365;
+      // Build dynamic options list from backend and guard against stale saved values
+      final dropdownOptions = List<Map<String, dynamic>>.from(
+        _smokeTestValidityOptions,
+      );
+      if (!dropdownOptions.any((o) => o['months'] == validityMonths)) {
+        dropdownOptions.add({
+          'months': validityMonths,
+          'days': days,
+          'label': _formatSmokeTestValidityLabel(validityMonths),
+        });
+        dropdownOptions.sort(
+          (a, b) => (a['months'] as int).compareTo(b['months'] as int),
+        );
       }
       final nextDate = DateTime.now().add(
         Duration(days: days),
@@ -3944,9 +3821,7 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
                   ),
                   child: DropdownButtonHideUnderline(
                     child: DropdownButton<int>(
-                      value: [3, 6, 12, 36].contains(row.smokeTestPeriodMonths)
-                          ? row.smokeTestPeriodMonths
-                          : 12,
+                      value: validityMonths,
                       dropdownColor: Colors.purple.shade900,
                       icon: const Icon(
                         Icons.arrow_drop_down,
@@ -3957,36 +3832,17 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
                         fontSize: 13.sp,
                         color: Colors.white,
                       ),
-                      items: [
-                        DropdownMenuItem<int>(
-                          value: 3,
+                      items: dropdownOptions.map((opt) {
+                        final m = opt['months'] as int;
+                        final lbl = opt['label'].toString();
+                        return DropdownMenuItem<int>(
+                          value: m,
                           child: Text(
-                            context.tr('3 Months'),
+                            context.tr(lbl),
                             style: const TextStyle(color: Colors.white),
                           ),
-                        ),
-                        DropdownMenuItem<int>(
-                          value: 6,
-                          child: Text(
-                            context.tr('6 Months'),
-                            style: const TextStyle(color: Colors.white),
-                          ),
-                        ),
-                        DropdownMenuItem<int>(
-                          value: 12,
-                          child: Text(
-                            context.tr('1 Year'),
-                            style: const TextStyle(color: Colors.white),
-                          ),
-                        ),
-                        DropdownMenuItem<int>(
-                          value: 36,
-                          child: Text(
-                            context.tr('3 Years'),
-                            style: const TextStyle(color: Colors.white),
-                          ),
-                        ),
-                      ],
+                        );
+                      }).toList(),
                       onChanged: (val) {
                         if (val != null) {
                           setState(() {
@@ -4342,351 +4198,6 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
                   );
                 },
               ),
-            ],
-          ],
-        ),
-      );
-    } else if (row.serviceCategory == 'battery_service' ||
-        row.serviceCategory == 'battery_change' ||
-        row.serviceCategory == 'battery' ||
-        row.serviceName.toLowerCase().contains('battery')) {
-      return Container(
-        margin: EdgeInsets.only(top: 12),
-        padding: EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: Color(0xFF000080).withValues(alpha: 0.05),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: Color(0xFF000080).withValues(alpha: 0.2)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.edit_note, color: const Color(0xFF000080), size: 20),
-                const SizedBox(width: 8),
-                Text(
-                  context.tr('Service Price'),
-                  style: GoogleFonts.inter(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 12.sp,
-                    color: const Color(0xFF000080),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: row.customRateController,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              style: GoogleFonts.inter(
-                fontWeight: FontWeight.bold,
-                color: const Color(0xFF000080),
-                fontSize: 15.sp,
-              ),
-              decoration: InputDecoration(
-                labelText: context.tr('Service Price'),
-                hintText: 'Enter price',
-                isDense: true,
-                filled: true,
-                fillColor: Colors.white,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  borderSide: BorderSide(color: Colors.grey.shade300),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  borderSide: BorderSide(color: Colors.grey.shade300),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  borderSide: const BorderSide(color: Color(0xFF000080)),
-                ),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-              ),
-              onChanged: (_) {
-                _syncAmountCollected();
-                _updateUi();
-              },
-            ),
-            const SizedBox(height: 14),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.battery_charging_full,
-                      color: Color(0xFF000080),
-                      size: 20,
-                    ),
-                    SizedBox(width: 8),
-                    Text(
-                      context.tr('Battery Details'),
-                      style: GoogleFonts.inter(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13.sp,
-                        color: Color(0xFF000080),
-                      ),
-                    ),
-                  ],
-                ),
-                if (row.batteryItems.isNotEmpty)
-                  GestureDetector(
-                    onTap: () {
-                      row.batteryItems.clear();
-                      _syncAmountCollected();
-                      _updateUi();
-                    },
-                    child: Text(
-                      context.tr('Clear'),
-                      style: GoogleFonts.inter(
-                        fontSize: 11.sp,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.red.shade700,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            if (row.batteryItems.isEmpty) ...[
-              InkWell(
-                onTap: () => _openBatterySearchPickerForRow(row),
-                child: Container(
-                  width: double.infinity,
-                  padding: EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: Color(0xFF000080).withValues(alpha: 0.3),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(
-                        Icons.search,
-                        color: Color(0xFF000080),
-                        size: 18,
-                      ),
-                      SizedBox(width: 8),
-                      Text(
-                        context.tr('Select Battery from Master...'),
-                        style: GoogleFonts.inter(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13.sp,
-                          color: Color(0xFF000080),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ] else ...[
-              for (int i = 0; i < row.batteryItems.length; i++) ...[
-                Builder(
-                  builder: (context) {
-                    final item = row.batteryItems[i];
-                    return Container(
-                      margin: EdgeInsets.only(bottom: 10),
-                      padding: EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: Color(0xFF000080).withValues(alpha: 0.2),
-                        ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  item.displayName,
-                                  style: GoogleFonts.inter(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 13.sp,
-                                    color: Color(0xFF1e293b),
-                                  ),
-                                ),
-                              ),
-                              IconButton(
-                                constraints: BoxConstraints(),
-                                padding: EdgeInsets.zero,
-                                icon: Icon(
-                                  Icons.delete_outline,
-                                  color: Colors.red,
-                                  size: 20,
-                                ),
-                                onPressed: () {
-                                  item.dispose();
-                                  row.batteryItems.removeAt(i);
-                                  _syncAmountCollected();
-                                  _updateUi();
-                                },
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          Container(
-                            padding: EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: Color(0xFF000080).withValues(alpha: 0.04),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Wrap(
-                              spacing: 8,
-                              runSpacing: 4,
-                              children: [
-                                Text(
-                                  'Make: ${item.makeName}',
-                                  style: TextStyle(
-                                    fontSize: 11.sp,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                if (item.ampereName.isNotEmpty)
-                                  Text(
-                                    '•  Ampere: ${item.ampereName}',
-                                    style: TextStyle(
-                                      fontSize: 11.sp,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                if (item.segmentName.isNotEmpty)
-                                  Text(
-                                    '•  Segment: ${item.segmentName}',
-                                    style: TextStyle(
-                                      fontSize: 11.sp,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              SizedBox(
-                                width: 75,
-                                child: TextFormField(
-                                  controller: item.qtyController,
-                                  keyboardType: TextInputType.number,
-                                  decoration: InputDecoration(
-                                    labelText: context.tr('Qty *'),
-                                    labelStyle: TextStyle(fontSize: 11.sp),
-                                    border: OutlineInputBorder(),
-                                    contentPadding: EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 6,
-                                    ),
-                                  ),
-                                  onChanged: (_) {
-                                    _syncAmountCollected();
-                                    _updateUi();
-                                  },
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              SizedBox(
-                                width: 90,
-                                child: TextFormField(
-                                  controller: item.warrantyController,
-                                  keyboardType: TextInputType.numberWithOptions(
-                                    decimal: true,
-                                  ),
-                                  decoration: InputDecoration(
-                                    labelText: context.tr('Warranty (Yrs)'),
-                                    labelStyle: TextStyle(fontSize: 11.sp),
-                                    border: OutlineInputBorder(),
-                                    contentPadding: EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 6,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: TextFormField(
-                                  controller: item.priceController,
-                                  keyboardType:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                      ),
-                                  style: GoogleFonts.inter(
-                                    fontWeight: FontWeight.bold,
-                                    color: Color(0xFF000080),
-                                  ),
-                                  decoration: InputDecoration(
-                                    labelText: context.tr(
-                                      'Price ($currencySymbol) *',
-                                    ),
-                                    labelStyle: TextStyle(
-                                      fontSize: 11.sp,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                    border: OutlineInputBorder(),
-                                    contentPadding: EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 6,
-                                    ),
-                                  ),
-                                  onChanged: (_) {
-                                    _syncAmountCollected();
-                                    _updateUi();
-                                  },
-                                ),
-                              ),
-                            ],
-                          ),
-                          SizedBox(height: 8),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              TextButton.icon(
-                                onPressed: () =>
-                                    _openBatterySearchPickerForRow(row),
-                                icon: Icon(
-                                  Icons.swap_horiz,
-                                  size: 16,
-                                  color: Color(0xFF000080),
-                                ),
-                                label: Text(
-                                  context.tr('Change Battery'),
-                                  style: TextStyle(
-                                    fontSize: 11.sp,
-                                    color: Color(0xFF000080),
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ),
-                              Text(
-                                'Line Total: $currencySymbol${item.lineTotal.toStringAsFixed(2)}',
-                                style: GoogleFonts.inter(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 13.sp,
-                                  color: Color(0xFF10b981),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-              ],
             ],
           ],
         ),
@@ -5218,81 +4729,6 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
                   : context.tr(row.serviceName),
               '$currencySymbol${(row.rate * row.qty).toStringAsFixed(2)}',
             ),
-            if (row.serviceCategory == 'oil_change') ...[
-              for (final item in row.oilItems) ...[
-                Builder(
-                  builder: (context) {
-                    if (item.lineTotal <= 0) return const SizedBox.shrink();
-                    final p = _oilProducts.firstWhere(
-                      (o) => o['id'] == item.selectedOilProductId,
-                      orElse: () => {},
-                    );
-                    final brand = p['brand']?.toString() ?? '';
-                    final grade = p['grade']?.toString() ?? '';
-                    final cat = item.selectedOilCategory ?? 'Oil';
-                    final oilLabel = brand.isNotEmpty
-                        ? '  + $cat ($brand $grade ${item.oilLitres}L)'
-                        : '  + $cat (${item.oilLitres}L)';
-                    return Padding(
-                      padding: const EdgeInsets.only(top: 4.0),
-                      child: _summaryRow(
-                        oilLabel,
-                        '+$currencySymbol${item.lineTotal.toStringAsFixed(2)}',
-                        valueColor: Colors.amber.shade900,
-                      ),
-                    );
-                  },
-                ),
-              ],
-              Builder(
-                builder: (context) {
-                  if (!row.oilFilterChanged || row.oilFilterPrice <= 0)
-                    return const SizedBox.shrink();
-                  final f = _oilFilters.firstWhere(
-                    (item) => item['id'] == row.selectedOilFilterId,
-                    orElse: () => {},
-                  );
-                  final fBrand = f['brand_name']?.toString() ?? '';
-                  final fName = f['name']?.toString() ?? '';
-                  final filterLabel = (fBrand.isNotEmpty || fName.isNotEmpty)
-                      ? '  + Oil Filter ($fBrand $fName)'
-                      : '  + Oil Filter';
-                  return Padding(
-                    padding: const EdgeInsets.only(top: 4.0),
-                    child: _summaryRow(
-                      filterLabel,
-                      '+$currencySymbol${row.oilFilterPrice.toStringAsFixed(2)}',
-                      valueColor: Colors.blue.shade900,
-                    ),
-                  );
-                },
-              ),
-            ],
-
-            if (row.serviceCategory == 'battery_service' ||
-                row.serviceCategory == 'battery_change' ||
-                row.serviceCategory == 'battery' ||
-                row.serviceName.toLowerCase().contains('battery')) ...[
-              for (final item in row.batteryItems) ...[
-                Builder(
-                  builder: (context) {
-                    if (item.lineTotal <= 0) return const SizedBox.shrink();
-                    final name = item.displayName.isNotEmpty
-                        ? item.displayName
-                        : 'Battery';
-                    final label = '  + Battery ($name x${item.quantity})';
-                    return Padding(
-                      padding: const EdgeInsets.only(top: 4.0),
-                      child: _summaryRow(
-                        label,
-                        '+$currencySymbol${item.lineTotal.toStringAsFixed(2)}',
-                        valueColor: const Color(0xFF000080),
-                      ),
-                    );
-                  },
-                ),
-              ],
-            ],
             if (row.effectiveDiscount > 0) ...[
               const SizedBox(height: 4),
               _summaryRow(
@@ -5360,22 +4796,26 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
               const SizedBox(height: 6),
             ],
           ],
-          if (_rows.length > 1 ||
-              _tradingRows.isNotEmpty ||
-              _selectedExtras.isNotEmpty)
-            _summaryRow(
-              context.tr('Subtotal'),
-              '$currencySymbol${subtotal.toStringAsFixed(2)}',
-              isBold: true,
-            ),
-          if (additionalDiscountAmount > 0) ...[
+          const Divider(height: 16),
+          _summaryRow(
+            context.tr('Subtotal'),
+            '$currencySymbol${subtotal.toStringAsFixed(2)}',
+            isBold: true,
+          ),
+          if (totalDiscount > 0) ...[
             const SizedBox(height: 6),
             _summaryRow(
-              _usePercentageDiscount
-                  ? '  ${context.tr('Additional Discount')} (${_additionalDiscountController.text}%)'
-                  : '  ${context.tr('Additional Discount')}',
-              '-$currencySymbol${additionalDiscountAmount.toStringAsFixed(2)}',
+              context.tr('Total Discount'),
+              '-$currencySymbol${totalDiscount.toStringAsFixed(2)}',
               valueColor: Colors.green,
+            ),
+          ],
+          if (selectedTaxRows.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            _summaryRow(
+              context.tr('Amount Before Tax'),
+              '$currencySymbol${taxableValue.toStringAsFixed(2)}',
+              isBold: true,
             ),
           ],
           // Taxes
@@ -5505,6 +4945,9 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
                     activeColor: const Color(0xFF000080),
                     onChanged: (val) {
                       _usePercentageDiscount = val ?? true;
+                      if (_customFinalTotalController.text.isNotEmpty) {
+                        _customFinalTotalController.clear();
+                      }
                       _syncAmountCollected();
                       _updateUi();
                     },
@@ -5544,9 +4987,76 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
               ),
             ),
           ),
+          if (_enableCustomFinalTotal) ...[
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _customFinalTotalController,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              style: GoogleFonts.inter(
+                fontWeight: FontWeight.w700,
+                fontSize: 14.sp,
+                color: const Color(0xFF000080),
+              ),
+              onChanged: _onCustomFinalTotalChanged,
+              decoration: InputDecoration(
+                labelText: context.tr('Custom Final Total'),
+                hintText: context.tr('Enter Custom Final Total'),
+                prefixText: '$currencySymbol ',
+                
+                helperMaxLines: 2,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
+  }
+
+  void _onCustomFinalTotalChanged(String raw) {
+    final trimmed = raw.trim();
+    _isApplyingCustomFinalTotal = true;
+    try {
+      if (trimmed.isEmpty) {
+        _lastCustomFinalTotalAppliedGrandTotal = null;
+        _additionalDiscountController.text = '0';
+      } else {
+        final targetTotal = double.tryParse(trimmed);
+        if (targetTotal == null || targetTotal < 0) return;
+
+        final gross = grossSubtotal;
+        final itemDiscounts =
+            _rows.fold(0.0, (s, r) => s + r.effectiveDiscount) +
+            (_addTradingItems
+                ? _tradingRows.fold(0.0, (s, r) => s + r.discount)
+                : 0.0);
+        final taxPct = totalTaxPercent;
+
+        double requiredTotalDiscount;
+        if (_applyGst && taxPct > 0 && !_isTaxInclusive) {
+          final targetTaxable = targetTotal / (1.0 + (taxPct / 100.0));
+          requiredTotalDiscount = gross - targetTaxable;
+        } else {
+          requiredTotalDiscount = gross - targetTotal;
+        }
+
+        final additionalDisc =
+            (requiredTotalDiscount - itemDiscounts).clamp(0.0, double.infinity);
+        _usePercentageDiscount = false;
+        _additionalDiscountController.text = additionalDisc.toStringAsFixed(2);
+        _lastCustomFinalTotalAppliedGrandTotal = total;
+      }
+      _syncAmountCollected();
+      _updateUi();
+    } finally {
+      _isApplyingCustomFinalTotal = false;
+    }
   }
 
   // ── Sales Type selector ────────────────────────────────────────────────────
@@ -5688,6 +5198,79 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _sendWhatsAppSwitchCard() {
+    return Container(
+      padding: EdgeInsets.symmetric(horizontal: 14.w, vertical: 10.h),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: _sendInvoiceViaWhatsapp
+              ? const Color(0xFF25D366).withValues(alpha: 0.45)
+              : Colors.grey.shade200,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.03),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            
+            child: SvgPicture.asset(
+              'assets/icons/wa-whatsapp-icon.svg',
+              width: 34.r,
+              height: 34.r,
+            ),
+          ),
+          SizedBox(width: 12.w),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  context.tr('Send Invoice via WhatsApp'),
+                  style: GoogleFonts.inter(
+                    fontSize: 13.5.sp,
+                    fontWeight: FontWeight.w700,
+                    color: const Color(0xFF1e293b),
+                  ),
+                ),
+                SizedBox(height: 2.h),
+                Text(
+                  _sendInvoiceViaWhatsapp
+                      ? context.tr('Invoice PDF will be sent automatically')
+                      : context.tr('Invoice will not be sent via WhatsApp'),
+                  style: GoogleFonts.inter(
+                    fontSize: 11.sp,
+                    color: Colors.grey.shade600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            value: _sendInvoiceViaWhatsapp,
+            thumbColor: const WidgetStatePropertyAll(Colors.white),
+            trackColor: WidgetStateProperty.resolveWith(
+              (states) => states.contains(WidgetState.selected)
+                  ? const Color(0xFF25D366)
+                  : Colors.grey.shade300,
+            ),
+            onChanged: (val) {
+              _sendInvoiceViaWhatsapp = val;
+              _updateUi();
+            },
+          ),
+        ],
       ),
     );
   }
@@ -7770,50 +7353,344 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
 
   Widget _remarksCard() {
     return _card(
-      title: 'Add Remarks',
+      title: 'Add Notes',
       titleWidget: Row(
         children: [
-          Checkbox(
-            value: _addRemarks,
-            activeColor: const Color(0xFF000080),
-            onChanged: (val) {
-              _addRemarks = val ?? false;
-              _updateUi();
-            },
+          Icon(
+            Icons.note_alt_outlined,
+            size: 18.sp,
+            color: const Color(0xFF000080),
           ),
+          const SizedBox(width: 8),
           Text(
-            context.tr('Add Remarks'),
+            context.tr('Add Notes'),
             style: GoogleFonts.inter(
               fontWeight: FontWeight.w800,
               fontSize: 14.sp,
-              color: Color(0xFF000080),
+              color: const Color(0xFF000080),
             ),
           ),
         ],
       ),
-      child: !_addRemarks
-          ? const SizedBox.shrink()
-          : TextField(
-              controller: _remarksController,
-              maxLines: 3,
-              style: GoogleFonts.inter(fontSize: 13.sp),
-              decoration: InputDecoration(
-                hintText: context.tr('Enter invoice remarks / notes...'),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
+      child: TextField(
+        controller: _remarksController,
+        maxLines: 3,
+        style: GoogleFonts.inter(fontSize: 13.sp),
+        decoration: InputDecoration(
+          hintText: context.tr('Enter your notes here...'),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(8),
+          ),
+          contentPadding: const EdgeInsets.all(12),
+        ),
+      ),
+    );
+  }
+
+  Widget _signaturesCard() {
+    return _card(
+      title: 'Signatures',
+      titleWidget: Row(
+        children: [
+          Icon(
+            Icons.draw_outlined,
+            size: 18.sp,
+            color: const Color(0xFF000080),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            context.tr('Signatures'),
+            style: GoogleFonts.inter(
+              fontWeight: FontWeight.w800,
+              fontSize: 14.sp,
+              color: const Color(0xFF000080),
+            ),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: _buildSignatureSlot(
+              label: context.tr('Supervisor Signature'),
+              bytes: _supervisorSigBytes,
+              existingUrl: _supervisorSigCleared ? '' : _existingSupervisorSigUrl,
+              onTap: () => _openSignaturePadModal(isSupervisor: true),
+              onClear: () {
+                _supervisorSigBytes = null;
+                _supervisorSigCleared = true;
+                _existingSupervisorSigUrl = '';
+                _updateUi();
+              },
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: _buildSignatureSlot(
+              label: context.tr('Customer Signature'),
+              bytes: _customerSigBytes,
+              existingUrl: _customerSigCleared ? '' : _existingCustomerSigUrl,
+              onTap: () => _openSignaturePadModal(isSupervisor: false),
+              onClear: () {
+                _customerSigBytes = null;
+                _customerSigCleared = true;
+                _existingCustomerSigUrl = '';
+                _updateUi();
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSignatureSlot({
+    required String label,
+    required Uint8List? bytes,
+    required String existingUrl,
+    required VoidCallback onTap,
+    required VoidCallback onClear,
+  }) {
+    final bool hasSig = bytes != null || existingUrl.isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Flexible(
+              child: Text(
+                label,
+                style: GoogleFonts.inter(
+                  fontSize: 11.5.sp,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFF334155),
                 ),
-                contentPadding: const EdgeInsets.all(12),
+                overflow: TextOverflow.ellipsis,
               ),
             ),
+            if (hasSig)
+              InkWell(
+                onTap: onClear,
+                child: Text(
+                  context.tr('Clear'),
+                  style: GoogleFonts.inter(
+                    fontSize: 11.sp,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.red.shade600,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(8),
+          child: Container(
+            height: 82.h,
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              border: Border.all(
+                color: hasSig ? const Color(0xFF000080) : Colors.grey.shade300,
+              ),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: bytes != null
+                ? Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: Image.memory(bytes, fit: BoxFit.contain),
+                  )
+                : existingUrl.isNotEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Image.network(
+                          existingUrl,
+                          fit: BoxFit.contain,
+                          errorBuilder: (_, __, ___) => Center(
+                            child: Text(
+                              context.tr('Tap to Sign'),
+                              style: GoogleFonts.inter(
+                                fontSize: 11.5.sp,
+                                color: Colors.grey.shade500,
+                              ),
+                            ),
+                          ),
+                        ),
+                      )
+                    : Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.edit_outlined,
+                            size: 18.sp,
+                            color: Colors.grey.shade500,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            context.tr('Tap to Sign'),
+                            style: GoogleFonts.inter(
+                              fontSize: 11.sp,
+                              color: Colors.grey.shade600,
+                            ),
+                          ),
+                        ],
+                      ),
+          ),
+        ),
+      ],
     );
+  }
+
+  Future<void> _openSignaturePadModal({required bool isSupervisor}) async {
+    final List<List<Offset>> strokes = [];
+    final GlobalKey padKey = GlobalKey();
+
+    final Uint8List? result = await showDialog<Uint8List?>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            return AlertDialog(
+              title: Text(
+                isSupervisor
+                    ? context.tr('Supervisor Signature')
+                    : context.tr('Customer Signature'),
+                style: GoogleFonts.inter(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 15.sp,
+                  color: const Color(0xFF000080),
+                ),
+              ),
+              content: SizedBox(
+                width: 320.w,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      key: padKey,
+                      height: 180.h,
+                      width: double.infinity,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        border: Border.all(color: Colors.grey.shade400),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: GestureDetector(
+                          onPanStart: (details) {
+                            setModalState(() {
+                              strokes.add([details.localPosition]);
+                            });
+                          },
+                          onPanUpdate: (details) {
+                            setModalState(() {
+                              if (strokes.isEmpty) {
+                                strokes.add([details.localPosition]);
+                              } else {
+                                strokes.last.add(details.localPosition);
+                              }
+                            });
+                          },
+                          child: CustomPaint(
+                            painter: _SignaturePadPainter(strokes),
+                            size: Size.infinite,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      context.tr('Sign inside the box above'),
+                      style: GoogleFonts.inter(
+                        fontSize: 11.sp,
+                        color: Colors.grey.shade600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(null),
+                  child: Text(context.tr('Cancel')),
+                ),
+                TextButton(
+                  onPressed: () {
+                    setModalState(() => strokes.clear());
+                  },
+                  child: Text(
+                    context.tr('Clear'),
+                    style: TextStyle(color: Colors.red.shade600),
+                  ),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF000080),
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: () async {
+                    if (strokes.isEmpty) {
+                      Navigator.of(ctx).pop(null);
+                      return;
+                    }
+                    final renderBox =
+                        padKey.currentContext?.findRenderObject() as RenderBox?;
+                    final double srcW = renderBox?.size.width ?? 320.0;
+                    final double srcH = renderBox?.size.height ?? 180.0;
+                    const double outW = 400.0;
+                    const double outH = 180.0;
+                    final recorder = ui.PictureRecorder();
+                    final canvas = ui.Canvas(
+                      recorder,
+                      const Rect.fromLTWH(0, 0, outW, outH),
+                    );
+                    canvas.scale(outW / srcW, outH / srcH);
+                    _SignaturePadPainter(strokes).paint(
+                      canvas,
+                      Size(srcW, srcH),
+                    );
+                    final picture = recorder.endRecording();
+                    final img = await picture.toImage(
+                      outW.toInt(),
+                      outH.toInt(),
+                    );
+                    final byteData = await img.toByteData(
+                      format: ui.ImageByteFormat.png,
+                    );
+                    if (!ctx.mounted) return;
+                    Navigator.of(ctx).pop(byteData?.buffer.asUint8List());
+                  },
+                  child: Text(context.tr('Save')),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    if (result != null) {
+      if (isSupervisor) {
+        _supervisorSigBytes = result;
+        _supervisorSigCleared = false;
+      } else {
+        _customerSigBytes = result;
+        _customerSigCleared = false;
+      }
+      _updateUi();
+    }
   }
 
   Widget _customRemindersCard() {
     if (_rows.isEmpty) return const SizedBox.shrink();
-    final bool isReminderLocked =
-        _hasWheelAlignmentService ||
-        _hasDetailingService ||
-        (_hasOilChangeService && _oilChangeReminderRequired);
+    final bool isReminderLocked = _oilChangeReminderRequired &&
+        (_hasWheelAlignmentService ||
+            _hasDetailingService ||
+            _hasOilChangeService);
     if (isReminderLocked) {
       _addCustomReminders = true;
       if (_reminderDaysControllers.isEmpty) {
@@ -8007,340 +7884,6 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
           ),
         ],
       ),
-    );
-  }
-
-  // ── Battery Search Picker for Service Row ─────────────────────────────────
-  void _openBatterySearchPickerForRow(_ServiceRow row) {
-    final searchCtrl = TextEditingController();
-    List<dynamic> localList = List.from(_batteries);
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (context, setModalState) {
-            return Padding(
-              padding: EdgeInsets.only(
-                top: 20,
-                left: 20,
-                right: 20,
-                bottom: MediaQuery.of(ctx).viewInsets.bottom + 20,
-              ),
-              child: SizedBox(
-                height: MediaQuery.of(context).size.height * 0.7,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          context.tr('Select Battery'),
-                          style: GoogleFonts.inter(
-                            fontSize: 18.sp,
-                            fontWeight: FontWeight.bold,
-                            color: Color(0xFF000080),
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.close),
-                          onPressed: () => Navigator.pop(ctx),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: searchCtrl,
-                      decoration: InputDecoration(
-                        hintText: context.tr('Search make, ampere, segment...'),
-                        prefixIcon: const Icon(
-                          Icons.search,
-                          color: Color(0xFF000080),
-                        ),
-                        filled: true,
-                        fillColor: Colors.grey.shade100,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
-                      onChanged: (query) {
-                        setModalState(() {
-                          final q = query.toLowerCase();
-                          localList = _batteries.where((b) {
-                            final name = (b['display_name'] ?? '')
-                                .toString()
-                                .toLowerCase();
-                            final make = (b['make_name'] ?? '')
-                                .toString()
-                                .toLowerCase();
-                            final amp = (b['ampere_name'] ?? '')
-                                .toString()
-                                .toLowerCase();
-                            final seg = (b['segment_name'] ?? '')
-                                .toString()
-                                .toLowerCase();
-                            return name.contains(q) ||
-                                make.contains(q) ||
-                                amp.contains(q) ||
-                                seg.contains(q);
-                          }).toList();
-                        });
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    Expanded(
-                      child: localList.isEmpty
-                          ? Center(
-                              child: Text(
-                                context.tr('No batteries found'),
-                                style: TextStyle(color: Colors.grey.shade500),
-                              ),
-                            )
-                          : ListView.separated(
-                              itemCount: localList.length,
-                              separatorBuilder: (_, __) =>
-                                  const Divider(height: 1),
-                              itemBuilder: (ctx, idx) {
-                                final item = localList[idx];
-                                final displayName = item['display_name'] ?? '';
-                                final warranty = item['warranty_years'] ?? 1.0;
-                                final price =
-                                    (item['price'] as num?)?.toDouble() ?? 0.0;
-
-                                return ListTile(
-                                  leading: CircleAvatar(
-                                    backgroundColor: Color(
-                                      0xFF000080,
-                                    ).withValues(alpha: 0.1),
-                                    child: Icon(
-                                      Icons.battery_charging_full,
-                                      color: Color(0xFF000080),
-                                    ),
-                                  ),
-                                  title: Text(
-                                    displayName,
-                                    style: GoogleFonts.inter(
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                  subtitle: Text(
-                                    'Warranty: $warranty Yrs · Stock: ${item['stock_qty'] ?? 0}',
-                                    style: GoogleFonts.inter(
-                                      fontSize: 12.sp,
-                                      color: Colors.grey.shade600,
-                                    ),
-                                  ),
-                                  trailing: Text(
-                                    '$currencySymbol${price.toStringAsFixed(2)}',
-                                    style: GoogleFonts.inter(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 14.sp,
-                                      color: Color(0xFF10b981),
-                                    ),
-                                  ),
-                                  onTap: () {
-                                    Navigator.pop(ctx);
-                                    _showBatteryPriceEditDialogForRow(
-                                      row,
-                                      item,
-                                    );
-                                  },
-                                );
-                              },
-                            ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
-  void _showBatteryPriceEditDialogForRow(
-    _ServiceRow row,
-    Map<String, dynamic> battery,
-  ) {
-    final defaultPrice = (battery['price'] as num?)?.toDouble() ?? 0.0;
-    final priceCtrl = TextEditingController(
-      text: defaultPrice > 0 ? defaultPrice.toStringAsFixed(2) : '0.00',
-    );
-
-    showDialog(
-      context: context,
-      builder: (dlgCtx) {
-        return AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
-          title: Row(
-            children: [
-              const Icon(Icons.battery_charging_full, color: Color(0xFF000080)),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  battery['display_name'] ?? 'Battery Details',
-                  style: GoogleFonts.inter(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16.sp,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: double.infinity,
-                padding: EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Color(0xFF000080).withValues(alpha: 0.05),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Make: ${battery['make_name'] ?? ''}',
-                      style: GoogleFonts.inter(
-                        fontSize: 13.sp,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    Text(
-                      'Ampere: ${battery['ampere_name'] ?? ''}',
-                      style: GoogleFonts.inter(
-                        fontSize: 13.sp,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    Text(
-                      'Segment: ${battery['segment_name'] ?? ''}',
-                      style: GoogleFonts.inter(
-                        fontSize: 13.sp,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    Text(
-                      'Warranty: ${battery['warranty_years'] ?? 1.0} Years',
-                      style: GoogleFonts.inter(
-                        fontSize: 13.sp,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    Text(
-                      'Default Price: $currencySymbol${defaultPrice.toStringAsFixed(2)}',
-                      style: GoogleFonts.inter(
-                        fontSize: 13.sp,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFF000080),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              SizedBox(height: 16),
-              Text(
-                'Battery Price ($currencySymbol) - Editable:',
-                style: GoogleFonts.inter(
-                  fontSize: 13.sp,
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFF000080),
-                ),
-              ),
-              SizedBox(height: 6),
-              TextField(
-                controller: priceCtrl,
-                keyboardType: TextInputType.numberWithOptions(decimal: true),
-                autofocus: true,
-                style: GoogleFonts.inter(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 16.sp,
-                  color: Color(0xFF000080),
-                ),
-                decoration: InputDecoration(
-                  prefixText: '$currencySymbol ',
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: BorderSide(color: Color(0xFF000080)),
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dlgCtx),
-              child: Text(
-                context.tr('Cancel'),
-                style: const TextStyle(color: Colors.grey),
-              ),
-            ),
-            ElevatedButton.icon(
-              onPressed: () {
-                final finalPrice =
-                    double.tryParse(priceCtrl.text) ?? defaultPrice;
-                Navigator.pop(dlgCtx);
-
-                for (final item in row.batteryItems) {
-                  item.dispose();
-                }
-                row.batteryItems.clear();
-
-                final bRow = _BatteryItemRow(
-                  selectedBatteryId: battery['id']?.toString(),
-                  makeName: battery['make_name']?.toString() ?? '',
-                  ampereName: battery['ampere_name']?.toString() ?? '',
-                  segmentName: battery['segment_name']?.toString() ?? '',
-                  warrantyYears:
-                      (battery['warranty_years'] as num?)?.toDouble() ?? 1.0,
-                  initialPrice: finalPrice,
-                );
-
-                bRow.priceController.addListener(() {
-                  _syncAmountCollected();
-                  _updateUi();
-                });
-
-                row.batteryItems.add(bRow);
-                _syncAmountCollected();
-                _updateUi();
-              },
-              icon: Icon(
-                Icons.add_shopping_cart,
-                color: Colors.white,
-                size: 18,
-              ),
-              label: Text(
-                context.tr('Confirm Battery'),
-                style: GoogleFonts.inter(fontWeight: FontWeight.bold),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Color(0xFF000080),
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-            ),
-          ],
-        );
-      },
     );
   }
 
@@ -8745,4 +8288,36 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
       ],
     );
   }
+}
+
+class _SignaturePadPainter extends CustomPainter {
+  final List<List<Offset>> strokes;
+  _SignaturePadPainter(this.strokes);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFF0F172A)
+      ..strokeWidth = 2.6
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+
+    for (final stroke in strokes) {
+      if (stroke.isEmpty) continue;
+      if (stroke.length == 1) {
+        canvas.drawCircle(stroke.first, 1.4, paint..style = PaintingStyle.fill);
+        paint.style = PaintingStyle.stroke;
+      } else {
+        final path = Path()..moveTo(stroke.first.dx, stroke.first.dy);
+        for (int i = 1; i < stroke.length; i++) {
+          path.lineTo(stroke[i].dx, stroke[i].dy);
+        }
+        canvas.drawPath(path, paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SignaturePadPainter oldDelegate) => true;
 }

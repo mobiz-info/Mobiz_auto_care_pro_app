@@ -935,6 +935,26 @@ class ApiService {
     }
   }
 
+  static Future<Map<String, dynamic>> getDashboardWhatsappCredit(
+    String token, {
+    bool refresh = false,
+  }) async {
+    final url =
+        '$baseUrl/dashboard/whatsapp-credit/${refresh ? '?refresh=1' : ''}';
+    final response = await http.get(
+      Uri.parse(url),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+    );
+    if (response.statusCode == 200 || response.statusCode == 401) {
+      return jsonDecode(response.body);
+    } else {
+      throw Exception('Failed to load WhatsApp credit.');
+    }
+  }
+
   static Future<Map<String, dynamic>> getAvailableSchemes(
     dynamic customerId,
     dynamic vehicleId,
@@ -1473,6 +1493,19 @@ class ApiService {
     String? branchId,
   }) => _reportGet(
     'reports/stock-consumption/',
+    token,
+    fromDate,
+    toDate,
+    branchId: branchId,
+  );
+
+  static Future<Map<String, dynamic>> getStockMovementReport(
+    String token,
+    String fromDate,
+    String toDate, {
+    String? branchId,
+  }) => _reportGet(
+    'reports/stock-movement/',
     token,
     fromDate,
     toDate,

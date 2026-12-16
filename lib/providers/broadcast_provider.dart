@@ -22,6 +22,7 @@ class BroadcastProvider extends ChangeNotifier {
   bool _isLoading = false;
   bool _isLoadingReminderPlans = false;
   bool _isSending = false;
+  bool _hasWhatsAppSetting = false;
 
   List<dynamic> get allCustomers => _allCustomers;
   List<dynamic> get inactiveCustomers => _inactiveCustomers;
@@ -31,6 +32,7 @@ class BroadcastProvider extends ChangeNotifier {
   bool get isLoading => _isLoading;
   bool get isLoadingReminderPlans => _isLoadingReminderPlans;
   bool get isSending => _isSending;
+  bool get hasWhatsAppSetting => _hasWhatsAppSetting;
 
   // ── Date and Reminders Selection State ─────────────────────────────────────
   DateTime _selectedReminderDate = DateTime.now();
@@ -66,7 +68,7 @@ class BroadcastProvider extends ChangeNotifier {
 
   void selectAllReminders(List<dynamic> plans) {
     for (var p in plans) {
-      if (p['id'] != null) {
+      if (p['id'] != null && p['is_sent'] != true) {
         _selectedReminderIds.add(p['id'].toString());
       }
     }
@@ -120,7 +122,10 @@ class BroadcastProvider extends ChangeNotifier {
       if (results[0]['success'] == true) _allCustomers = results[0]['customers'] ?? [];
       if (results[1]['success'] == true) _inactiveCustomers = results[1]['customers'] ?? [];
       if (results[2]['success'] == true) _templates = results[2]['templates'] ?? [];
-      if (results[3]['success'] == true) _reminderPlans = results[3]['plans'] ?? [];
+      if (results[3]['success'] == true) {
+        _reminderPlans = results[3]['plans'] ?? [];
+        _hasWhatsAppSetting = results[3]['has_whatsapp_setting'] == true;
+      }
     } catch (e) {
       debugPrint('Error loading broadcast data: $e');
     } finally {
@@ -140,6 +145,8 @@ class BroadcastProvider extends ChangeNotifier {
       final res = await ApiService.getReminderPlans(token, date: dateStr);
       if (res['success'] == true) {
         _reminderPlans = res['plans'] ?? [];
+        _hasWhatsAppSetting = res['has_whatsapp_setting'] == true;
+        _selectedReminderIds.clear();
       }
     } catch (e) {
       debugPrint('Error fetching reminder plans: $e');
@@ -195,17 +202,19 @@ class BroadcastProvider extends ChangeNotifier {
         planDetails: planDetails,
       );
       if (res['success'] == true || action == 'mark_sent') {
-        // Mark sent reminders as sent instead of removing them
+        final rawSent = res['sent_plan_ids'];
+        final Set<String> confirmedIds = (rawSent is List)
+            ? rawSent.map((e) => e.toString()).toSet()
+            : planIds.toSet();
+
         for (var i = 0; i < _reminderPlans.length; i++) {
           final planId = _reminderPlans[i]['id']?.toString();
-          if (planId != null && planIds.contains(planId)) {
+          if (planId != null && confirmedIds.contains(planId)) {
             _reminderPlans[i] = Map<String, dynamic>.from(_reminderPlans[i])
               ..['is_sent'] = true;
           }
         }
-        for (var id in planIds) {
-          _selectedReminderIds.remove(id);
-        }
+        _selectedReminderIds.removeAll(confirmedIds);
         notifyListeners();
       }
       return res;

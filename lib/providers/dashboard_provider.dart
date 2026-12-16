@@ -19,6 +19,13 @@ class DashboardProvider extends ChangeNotifier {
   List<Map<String, dynamic>> _branches = [];
   String? _selectedBranchId;
 
+  bool _hasWhatsappSetting = false;
+  bool _isWhatsappBalanceLoading = false;
+  String? _whatsappBalance;
+  String _whatsappUsername = '';
+  String _whatsappValidity = '';
+  String? _whatsappBalanceError;
+
   bool get isLoading => _isLoading;
   bool get hasLoaded => _hasLoaded;
   int get totalJobs => _totalJobs;
@@ -35,6 +42,13 @@ class DashboardProvider extends ChangeNotifier {
 
   List<Map<String, dynamic>> get branches => _branches;
   String? get selectedBranchId => _selectedBranchId;
+
+  bool get hasWhatsappSetting => _hasWhatsappSetting;
+  bool get isWhatsappBalanceLoading => _isWhatsappBalanceLoading;
+  String? get whatsappBalance => _whatsappBalance;
+  String get whatsappUsername => _whatsappUsername;
+  String get whatsappValidity => _whatsappValidity;
+  String? get whatsappBalanceError => _whatsappBalanceError;
 
   Future<void> fetchBranches(String token) async {
     try {
@@ -79,6 +93,14 @@ class DashboardProvider extends ChangeNotifier {
         _recentInvoices = List<Map<String, dynamic>>.from(
           res['recent_invoices'] ?? [],
         ).take(3).toList();
+        _hasWhatsappSetting = res['has_whatsapp_setting'] == true;
+        _whatsappUsername = (res['wawy_username'] ?? '').toString();
+        if (_hasWhatsappSetting && _whatsappBalance == null && !_isWhatsappBalanceLoading) {
+          loadWhatsappCredit(token);
+        } else if (!_hasWhatsappSetting) {
+          _whatsappBalance = null;
+          _whatsappBalanceError = null;
+        }
         _hasLoaded = true;
         return res;
       }
@@ -90,5 +112,34 @@ class DashboardProvider extends ChangeNotifier {
       notifyListeners();
     }
     return null;
+  }
+
+  Future<void> loadWhatsappCredit(String token, {bool refresh = false}) async {
+    _isWhatsappBalanceLoading = true;
+    _whatsappBalanceError = null;
+    notifyListeners();
+    try {
+      final res = await ApiService.getDashboardWhatsappCredit(
+        token,
+        refresh: refresh,
+      );
+      if (res['configured'] == false) {
+        _hasWhatsappSetting = false;
+        _whatsappBalance = null;
+      } else if (res['success'] == true) {
+        _hasWhatsappSetting = true;
+        _whatsappBalance = (res['whatsapp_balance'] ?? '').toString();
+        _whatsappUsername = (res['username'] ?? _whatsappUsername).toString();
+        _whatsappValidity = (res['validity'] ?? '').toString();
+      } else {
+        _whatsappBalanceError = (res['message'] ?? 'Unable to load balance').toString();
+      }
+    } catch (e) {
+      _whatsappBalanceError = 'Unable to reach server';
+      debugPrint('WhatsApp credit load error: $e');
+    } finally {
+      _isWhatsappBalanceLoading = false;
+      notifyListeners();
+    }
   }
 }

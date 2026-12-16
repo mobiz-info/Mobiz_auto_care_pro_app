@@ -28,6 +28,7 @@ class _InsuranceRemindersScreenState extends State<InsuranceRemindersScreen> {
   final Set<String> _selectedReminderIds = {};
   final Set<String> _sendingSinglePlanIds = {};
   bool _isSendingBulk = false;
+  bool _hasWhatsAppSetting = false;
 
   @override
   void initState() {
@@ -65,6 +66,7 @@ class _InsuranceRemindersScreenState extends State<InsuranceRemindersScreen> {
       if (res['success'] == true) {
         setState(() {
           _reminders = List<dynamic>.from(res['reminders'] ?? []);
+          _hasWhatsAppSetting = res['has_whatsapp_setting'] == true;
           _isLoading = false;
           _selectedReminderIds.clear();
         });
@@ -222,16 +224,56 @@ class _InsuranceRemindersScreenState extends State<InsuranceRemindersScreen> {
     }
   }
 
-  Future<void> _sendBulkReminders() async {
+  List<String> get _allPlanIds => _reminders
+      .map((item) => (item['id'] ?? '').toString())
+      .where((id) => id.isNotEmpty)
+      .toList();
+
+  Future<void> _sendBulkReminders({List<String>? overrideIds}) async {
     final token = context.read<AuthProvider>().token;
-    if (token == null || _selectedReminderIds.isEmpty) return;
+    final listToSend = overrideIds ?? _selectedReminderIds.toList();
+    if (token == null || listToSend.isEmpty || !_hasWhatsAppSetting) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14.r),
+        ),
+        title: Text(
+          context.tr('Send WhatsApp Reminders'),
+          style: GoogleFonts.inter(
+            fontSize: 16.sp,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        content: Text(
+          '${context.tr("Send WhatsApp insurance reminders to")} ${listToSend.length} ${context.tr("customer(s)?")}',
+          style: GoogleFonts.inter(fontSize: 13.sp),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(context.tr('Cancel')),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF000080),
+              foregroundColor: Colors.white,
+            ),
+            child: Text(context.tr('Send')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
 
     setState(() {
       _isSendingBulk = true;
     });
 
     try {
-      final listToSend = _selectedReminderIds.toList();
       final res = await ApiService.sendReminders(
         token,
         listToSend,
@@ -242,9 +284,13 @@ class _InsuranceRemindersScreenState extends State<InsuranceRemindersScreen> {
 
       if (res['success'] == true || res['status'] == 'success') {
         final sentCount = res['sent_count'] ?? listToSend.length;
+        final failedCount = res['failed_count'] ?? 0;
+        final msg = failedCount > 0
+            ? '${context.tr("Sent")} $sentCount, ${context.tr("failed")} $failedCount ${context.tr("reminder(s)")}'
+            : '${context.tr("Successfully sent")} $sentCount ${context.tr("reminder(s)!")}';
         _showSnack(
-          '${context.tr("Successfully sent")} $sentCount ${context.tr("reminder(s)!")}',
-          Colors.green,
+          msg,
+          failedCount > 0 ? Colors.orange.shade800 : Colors.green,
         );
         _loadReminders();
       } else {
@@ -301,10 +347,23 @@ class _InsuranceRemindersScreenState extends State<InsuranceRemindersScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final yesterday = now.subtract(const Duration(days: 1));
     final isToday = !_showAll &&
-        _selectedDate.year == DateTime.now().year &&
-        _selectedDate.month == DateTime.now().month &&
-        _selectedDate.day == DateTime.now().day;
+        _selectedDate.year == now.year &&
+        _selectedDate.month == now.month &&
+        _selectedDate.day == now.day;
+    final isYesterday = !_showAll &&
+        _selectedDate.year == yesterday.year &&
+        _selectedDate.month == yesterday.month &&
+        _selectedDate.day == yesterday.day;
+    final isCustomDate = !_showAll && !isToday && !isYesterday;
+
+    final allIds = _allPlanIds;
+    final allSelected =
+        allIds.isNotEmpty && allIds.every(_selectedReminderIds.contains);
+    final sendIds =
+        _selectedReminderIds.isNotEmpty ? _selectedReminderIds.toList() : allIds;
 
     return Scaffold(
       backgroundColor: const Color(0xFFF1F5F9),
@@ -324,7 +383,7 @@ class _InsuranceRemindersScreenState extends State<InsuranceRemindersScreen> {
           ),
         ],
       ),
-      bottomNavigationBar: _selectedReminderIds.isNotEmpty
+      bottomNavigationBar: _hasWhatsAppSetting && sendIds.isNotEmpty
           ? Container(
               padding: EdgeInsets.symmetric(horizontal: 16.w, vertical: 12.h),
               decoration: BoxDecoration(
@@ -346,7 +405,9 @@ class _InsuranceRemindersScreenState extends State<InsuranceRemindersScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '${_selectedReminderIds.length} ${context.tr("selected")}',
+                            _selectedReminderIds.isNotEmpty
+                                ? '${_selectedReminderIds.length} ${context.tr("selected")}'
+                                : '${allIds.length} ${context.tr("pending")}',
                             style: GoogleFonts.inter(
                               fontSize: 14.sp,
                               fontWeight: FontWeight.w700,
@@ -354,7 +415,7 @@ class _InsuranceRemindersScreenState extends State<InsuranceRemindersScreen> {
                             ),
                           ),
                           Text(
-                            context.tr('Ready to send via WhatsApp'),
+                            context.tr('Ready to send via WhatsApp API'),
                             style: GoogleFonts.inter(
                               fontSize: 11.sp,
                               color: Colors.grey.shade600,
@@ -363,7 +424,40 @@ class _InsuranceRemindersScreenState extends State<InsuranceRemindersScreen> {
                         ],
                       ),
                     ),
-                 
+                    SizedBox(width: 12.w),
+                    ElevatedButton.icon(
+                      onPressed: _isSendingBulk
+                          ? null
+                          : () => _sendBulkReminders(overrideIds: sendIds),
+                      icon: _isSendingBulk
+                          ? SizedBox(
+                              width: 16.r,
+                              height: 16.r,
+                              child: const CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : Icon(Icons.send_rounded, size: 17.r),
+                      label: Text(
+                        _selectedReminderIds.isNotEmpty
+                            ? '${context.tr("Send Selected")} (${_selectedReminderIds.length})'
+                            : '${context.tr("Send All")} (${allIds.length})',
+                        style: GoogleFonts.inter(
+                          fontSize: 13.sp,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF000080),
+                        foregroundColor: Colors.white,
+                        padding: EdgeInsets.symmetric(
+                            horizontal: 16.w, vertical: 12.h),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10.r),
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -433,6 +527,64 @@ class _InsuranceRemindersScreenState extends State<InsuranceRemindersScreen> {
 
                     SizedBox(width: 8.w),
 
+                    // Yesterday pill
+                    Expanded(
+                      child: InkWell(
+                        onTap: () {
+                          setState(() {
+                            _selectedDate =
+                                DateTime.now().subtract(const Duration(days: 1));
+                            _showAll = false;
+                          });
+                          _loadReminders();
+                        },
+                        borderRadius: BorderRadius.circular(8.r),
+                        child: Container(
+                          padding: EdgeInsets.symmetric(
+                              horizontal: 8.w, vertical: 8.h),
+                          decoration: BoxDecoration(
+                            color: isYesterday
+                                ? const Color(0xFF000080)
+                                : Colors.grey.shade100,
+                            borderRadius: BorderRadius.circular(8.r),
+                            border: Border.all(
+                              color: isYesterday
+                                  ? const Color(0xFF000080)
+                                  : Colors.grey.shade300,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.history,
+                                size: 14.r,
+                                color: isYesterday
+                                    ? Colors.white
+                                    : Colors.grey.shade600,
+                              ),
+                              SizedBox(width: 4.w),
+                              Flexible(
+                                child: Text(
+                                  context.tr('Yesterday'),
+                                  style: GoogleFonts.inter(
+                                    fontSize: 12.sp,
+                                    fontWeight: FontWeight.w600,
+                                    color: isYesterday
+                                        ? Colors.white
+                                        : Colors.grey.shade700,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+
+                    SizedBox(width: 8.w),
+
                     // Select Date pill
                     Expanded(
                       child: InkWell(
@@ -440,14 +592,14 @@ class _InsuranceRemindersScreenState extends State<InsuranceRemindersScreen> {
                         borderRadius: BorderRadius.circular(8.r),
                         child: Container(
                           padding: EdgeInsets.symmetric(
-                              horizontal: 12.w, vertical: 8.h),
+                              horizontal: 8.w, vertical: 8.h),
                           decoration: BoxDecoration(
-                            color: !isToday
+                            color: isCustomDate
                                 ? const Color(0xFF000080)
                                 : Colors.grey.shade100,
                             borderRadius: BorderRadius.circular(8.r),
                             border: Border.all(
-                              color: !isToday
+                              color: isCustomDate
                                   ? const Color(0xFF000080)
                                   : Colors.grey.shade300,
                             ),
@@ -457,21 +609,21 @@ class _InsuranceRemindersScreenState extends State<InsuranceRemindersScreen> {
                             children: [
                               Icon(
                                 Icons.calendar_month_outlined,
-                                size: 15.r,
-                                color: !isToday
+                                size: 14.r,
+                                color: isCustomDate
                                     ? Colors.white
                                     : Colors.grey.shade600,
                               ),
-                              SizedBox(width: 6.w),
+                              SizedBox(width: 4.w),
                               Flexible(
                                 child: Text(
-                                  !isToday
+                                  isCustomDate
                                       ? _formatDateDisplay(_dateParam)
                                       : context.tr('Select Date'),
                                   style: GoogleFonts.inter(
-                                    fontSize: 13.sp,
+                                    fontSize: 12.sp,
                                     fontWeight: FontWeight.w600,
-                                    color: !isToday
+                                    color: isCustomDate
                                         ? Colors.white
                                         : Colors.grey.shade700,
                                   ),
@@ -523,10 +675,103 @@ class _InsuranceRemindersScreenState extends State<InsuranceRemindersScreen> {
             ),
           ),
 
-          Padding(
-              padding: EdgeInsets.symmetric(horizontal: 16.w, vertical: 8.h)),
-
           // ── Selection & Counter Row ──────────────────────────────────────
+          if (!_isLoading && _reminders.isNotEmpty)
+            if (_hasWhatsAppSetting)
+              Padding(
+                padding: EdgeInsets.fromLTRB(16.w, 10.h, 16.w, 6.h),
+                child: Row(
+                  children: [
+                    InkWell(
+                      onTap: () {
+                        setState(() {
+                          if (allSelected) {
+                            _selectedReminderIds.clear();
+                          } else {
+                            _selectedReminderIds
+                              ..clear()
+                              ..addAll(allIds);
+                          }
+                        });
+                      },
+                      borderRadius: BorderRadius.circular(8.r),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 24.r,
+                            height: 24.r,
+                            child: Checkbox(
+                              value: allSelected,
+                              activeColor: const Color(0xFF000080),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(4.r),
+                              ),
+                              onChanged: (_) {
+                                setState(() {
+                                  if (allSelected) {
+                                    _selectedReminderIds.clear();
+                                  } else {
+                                    _selectedReminderIds
+                                      ..clear()
+                                      ..addAll(allIds);
+                                  }
+                                });
+                              },
+                            ),
+                          ),
+                          SizedBox(width: 8.w),
+                          Text(
+                            context.tr('Select All'),
+                            style: GoogleFonts.inter(
+                              fontSize: 13.sp,
+                              fontWeight: FontWeight.w600,
+                              color: const Color(0xFF0F172A),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      '${_reminders.length} ${context.tr("due")}',
+                      style: GoogleFonts.inter(
+                        fontSize: 12.sp,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.grey.shade600,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              Container(
+                margin: EdgeInsets.fromLTRB(16.w, 10.h, 16.w, 6.h),
+                padding: EdgeInsets.symmetric(horizontal: 12.w, vertical: 8.h),
+                decoration: BoxDecoration(
+                  color: Colors.amber.shade50,
+                  borderRadius: BorderRadius.circular(8.r),
+                  border: Border.all(color: Colors.amber.shade200),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.info_outline,
+                        size: 16.r, color: Colors.amber.shade800),
+                    SizedBox(width: 8.w),
+                    Expanded(
+                      child: Text(
+                        context.tr(
+                            'WhatsApp API not configured. Use WhatsApp Chat to send manually.'),
+                        style: GoogleFonts.inter(
+                          fontSize: 11.5.sp,
+                          color: Colors.amber.shade900,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              )
+          else
+            SizedBox(height: 8.h),
         
 
           // ── Results List ────────────────────────────────────────────────
@@ -574,17 +819,18 @@ class _InsuranceRemindersScreenState extends State<InsuranceRemindersScreen> {
 
                               return _InsuranceReminderCard(
                                 reminder: item,
+                                hasWhatsAppSetting: _hasWhatsAppSetting,
                                 isSelected: isSelected,
                                 isSendingSingle: isSendingSingle,
-                                // onToggleSelect: () {
-                                //   setState(() {
-                                //     if (isSelected) {
-                                //       _selectedReminderIds.remove(planId);
-                                //     } else {
-                                //       _selectedReminderIds.add(planId);
-                                //     }
-                                //   });
-                                // },
+                                onToggleSelect: () {
+                                  setState(() {
+                                    if (isSelected) {
+                                      _selectedReminderIds.remove(planId);
+                                    } else {
+                                      _selectedReminderIds.add(planId);
+                                    }
+                                  });
+                                },
                                 onWhatsAppChat: () =>
                                     _launchDirectWhatsApp(item),
                                 onSendApi: () => _sendSingleReminderApi(item),
@@ -604,18 +850,20 @@ class _InsuranceRemindersScreenState extends State<InsuranceRemindersScreen> {
 // ─────────────────────────────────────────────────────────────────────────────
 class _InsuranceReminderCard extends StatelessWidget {
   final Map<String, dynamic> reminder;
+  final bool hasWhatsAppSetting;
   final bool isSelected;
   final bool isSendingSingle;
-  // final VoidCallback onToggleSelect;
+  final VoidCallback onToggleSelect;
   final VoidCallback onWhatsAppChat;
   final VoidCallback onSendApi;
   final String Function(String?) formatDate;
 
   const _InsuranceReminderCard({
     required this.reminder,
+    required this.hasWhatsAppSetting,
     required this.isSelected,
     required this.isSendingSingle,
-    // required this.onToggleSelect,
+    required this.onToggleSelect,
     required this.onWhatsAppChat,
     required this.onSendApi,
     required this.formatDate,
@@ -657,14 +905,15 @@ class _InsuranceReminderCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 // Selection Checkbox
-                // Checkbox(
-                //   value: isSelected,
-                //   activeColor: const Color(0xFF000080),
-                //   shape: RoundedRectangleBorder(
-                //     borderRadius: BorderRadius.circular(4.r),
-                //   ),
-                //   onChanged: (_) => onToggleSelect(),
-                // ),
+                if (hasWhatsAppSetting)
+                  Checkbox(
+                    value: isSelected,
+                    activeColor: const Color(0xFF000080),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(4.r),
+                    ),
+                    onChanged: (_) => onToggleSelect(),
+                  ),
 
                 // Shield Icon
                 Container(
@@ -834,52 +1083,54 @@ class _InsuranceReminderCard extends StatelessWidget {
                   ),
                 ),
 
-                SizedBox(width: 10.w),
+                if (hasWhatsAppSetting) ...[
+                  SizedBox(width: 10.w),
 
-                // Send API Button
-                Expanded(
-                  child: InkWell(
-                    onTap: isSendingSingle ? null : onSendApi,
-                    borderRadius: BorderRadius.circular(8.r),
-                    child: Container(
-                      padding: EdgeInsets.symmetric(vertical: 8.h),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF000080),
-                        borderRadius: BorderRadius.circular(8.r),
-                      ),
-                      child: Center(
-                        child: isSendingSingle
-                            ? SizedBox(
-                                width: 15.r,
-                                height: 15.r,
-                                child: const CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Colors.white,
-                                ),
-                              )
-                            : Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(
-                                    Icons.send_outlined,
-                                    size: 15.r,
+                  // Send API Button
+                  Expanded(
+                    child: InkWell(
+                      onTap: isSendingSingle ? null : onSendApi,
+                      borderRadius: BorderRadius.circular(8.r),
+                      child: Container(
+                        padding: EdgeInsets.symmetric(vertical: 8.h),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF000080),
+                          borderRadius: BorderRadius.circular(8.r),
+                        ),
+                        child: Center(
+                          child: isSendingSingle
+                              ? SizedBox(
+                                  width: 15.r,
+                                  height: 15.r,
+                                  child: const CircularProgressIndicator(
+                                    strokeWidth: 2,
                                     color: Colors.white,
                                   ),
-                                  SizedBox(width: 6.w),
-                                  Text(
-                                    context.tr('Send'),
-                                    style: GoogleFonts.inter(
-                                      fontSize: 12.sp,
-                                      fontWeight: FontWeight.w700,
+                                )
+                              : Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      Icons.send_outlined,
+                                      size: 15.r,
                                       color: Colors.white,
                                     ),
-                                  ),
-                                ],
-                              ),
+                                    SizedBox(width: 6.w),
+                                    Text(
+                                      context.tr('Send'),
+                                      style: GoogleFonts.inter(
+                                        fontSize: 12.sp,
+                                        fontWeight: FontWeight.w700,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                        ),
                       ),
                     ),
                   ),
-                ),
+                ],
               ],
             ),
           ),

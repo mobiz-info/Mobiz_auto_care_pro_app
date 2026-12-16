@@ -55,6 +55,12 @@ class DashboardScreen extends StatelessWidget {
                 if (context.read<AuthProvider>().isCompanyAdmin) {
                   context.read<DashboardProvider>().fetchBranches(token);
                 }
+                if (context.read<DashboardProvider>().hasWhatsappSetting) {
+                  context.read<DashboardProvider>().loadWhatsappCredit(
+                    token,
+                    refresh: true,
+                  );
+                }
                 context.read<DashboardProvider>().loadStats(token).then((res) {
                   if (res != null && context.mounted) {
                     context.read<AuthProvider>().updateSubscriptionStatus(
@@ -133,6 +139,10 @@ class DashboardScreen extends StatelessWidget {
             buildSectionTitle(context.tr('Overview'), Icons.analytics_outlined),
             SizedBox(height: 10.h),
             _buildOverviewRow(dashProvider, context),
+            if (dashProvider.hasWhatsappSetting) ...[
+              SizedBox(height: 16.h),
+              _buildWhatsappCreditCard(dashProvider, auth, context),
+            ],
             SizedBox(height: 20.h),
           ],
         ),
@@ -581,6 +591,123 @@ class DashboardScreen extends StatelessWidget {
             ],
           );
         }).toList(),
+      ),
+    );
+  }
+
+  Widget _buildWhatsappCreditCard(
+    DashboardProvider p,
+    AuthProvider auth,
+    BuildContext context,
+  ) {
+    const waGreen = Color(0xFF16A34A);
+    final token = auth.token;
+    final String displayBalance;
+    if (p.isWhatsappBalanceLoading && (p.whatsappBalance == null || p.whatsappBalance!.isEmpty)) {
+      displayBalance = context.tr('Loading...');
+    } else if (p.whatsappBalance != null && p.whatsappBalance!.isNotEmpty) {
+      displayBalance = p.whatsappBalance!;
+    } else if (p.whatsappBalanceError != null && p.whatsappBalanceError!.isNotEmpty) {
+      displayBalance = context.tr('Unavailable');
+    } else {
+      displayBalance = '-';
+    }
+
+    final subtitleParts = <String>[
+      if (p.whatsappUsername.isNotEmpty) 'Account: ${p.whatsappUsername}',
+      if (p.whatsappValidity.isNotEmpty) 'Validity: ${p.whatsappValidity}',
+    ];
+
+    return Container(
+      padding: REdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16.r),
+        border: Border.all(color: waGreen.withValues(alpha: 0.2)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 8.r,
+            offset: Offset(0, 2.h),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: REdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF25D366).withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(12.r),
+            ),
+            child: Icon(
+              Icons.chat_bubble_outline_rounded,
+              color: waGreen,
+              size: 22.r,
+            ),
+          ),
+          SizedBox(width: 12.w),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  context.tr('WhatsApp Credit'),
+                  style: GoogleFonts.inter(
+                    fontSize: 11.5.sp,
+                    fontWeight: FontWeight.w700,
+                    color: const Color(0xFF64748B),
+                  ),
+                ),
+                SizedBox(height: 2.h),
+                Text(
+                  displayBalance,
+                  style: GoogleFonts.inter(
+                    fontSize: 18.sp,
+                    fontWeight: FontWeight.w900,
+                    color: const Color(0xFF0F172A),
+                  ),
+                ),
+                if (subtitleParts.isNotEmpty || (p.whatsappBalanceError ?? '').isNotEmpty)
+                  Padding(
+                    padding: EdgeInsets.only(top: 2.h),
+                    child: Text(
+                      p.whatsappBalanceError ?? subtitleParts.join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 10.5.sp,
+                        fontWeight: FontWeight.w600,
+                        color: p.whatsappBalanceError != null
+                            ? Colors.red.shade600
+                            : waGreen,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: context.tr('Refresh'),
+            onPressed: (token == null || p.isWhatsappBalanceLoading)
+                ? null
+                : () => p.loadWhatsappCredit(token, refresh: true),
+            icon: p.isWhatsappBalanceLoading
+                ? SizedBox(
+                    width: 18.r,
+                    height: 18.r,
+                    child: const CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: waGreen,
+                    ),
+                  )
+                : Icon(
+                    Icons.refresh_rounded,
+                    color: waGreen,
+                    size: 22.r,
+                  ),
+          ),
+        ],
       ),
     );
   }

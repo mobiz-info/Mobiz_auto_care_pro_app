@@ -53,6 +53,9 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
   final ValueNotifier<bool> _isSendingBulkRemindersNotifier = ValueNotifier(
     false,
   );
+  final ValueNotifier<String> _selectedReminderCategoryNotifier = ValueNotifier(
+    'all',
+  );
 
   // Controllers
   final TextEditingController _messageController = TextEditingController();
@@ -82,6 +85,7 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
     _searchController.dispose();
     _var2Controller.dispose();
     _reminderSearchController.dispose();
+    _selectedReminderCategoryNotifier.dispose();
     super.dispose();
   }
 
@@ -381,6 +385,15 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
     );
     await broadcastProvider.fetchReminderPlans(token);
 
+    final categoryOptions = _buildReminderCategoryOptions(
+      broadcastProvider.reminderPlans,
+    );
+    if (_selectedReminderCategoryNotifier.value != 'all' &&
+        !categoryOptions.any(
+          (c) => c.key == _selectedReminderCategoryNotifier.value,
+        )) {
+      _selectedReminderCategoryNotifier.value = 'all';
+    }
     _reminderPlansNotifier.value = broadcastProvider.reminderPlans;
     _isLoadingReminderPlansNotifier.value = false;
   }
@@ -646,9 +659,9 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
 
   Future<void> _sendBulkReminders(BuildContext context) async {
     final broadcastProvider = context.read<BroadcastProvider>();
-    final selectedReminderIds = broadcastProvider.selectedReminderIds;
+    final targetIds = broadcastProvider.selectedReminderIds.toList();
 
-    if (selectedReminderIds.isEmpty) {
+    if (targetIds.isEmpty) {
       _showSnack(
         context,
         context.tr('Please select at least one client to send reminders.'),
@@ -672,7 +685,7 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
           ],
         ),
         content: Text(
-          ctx.tr('Send selected ${selectedReminderIds.length} reminder(s)?'),
+          ctx.tr('Send ${targetIds.length} reminder(s) via WhatsApp API?'),
           style: GoogleFonts.inter(fontSize: 14.sp),
         ),
         actions: [
@@ -711,16 +724,19 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
     _isSendingBulkRemindersNotifier.value = true;
 
     try {
-      final listToSend = selectedReminderIds.toList();
-      final res = await broadcastProvider.sendReminders(token, listToSend);
+      final res = await broadcastProvider.sendReminders(token, targetIds);
       if (!context.mounted) return;
 
       if (res['success'] == true) {
         final sent = res['sent_count'] ?? 0;
+        final failed = res['failed_count'] ?? 0;
+        final msg = failed > 0
+            ? '${context.tr("Sent")} $sent ${context.tr("reminder(s)")}, $failed ${context.tr("failed")}'
+            : '${context.tr("Successfully sent")} $sent ${context.tr("reminder(s)!")}';
         _showSnack(
           context,
-          context.tr('Successfully sent $sent reminder(s)!'),
-          Colors.green,
+          msg,
+          failed > 0 ? Colors.orange : Colors.green,
         );
         _reminderPlansNotifier.value = broadcastProvider.reminderPlans;
       } else {
@@ -1380,11 +1396,88 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
   }
 
   // ── 2. REMINDERS TAB ───────────────────────────────────────────────────────
-  List<dynamic> _filteredReminderPlans() {
+  ({String key, String label}) _resolveReminderCategory(dynamic plan) {
+    final rawCat = (plan['service_category'] ?? '').toString().trim().toLowerCase();
+    final rawName = (plan['service_name'] ?? '').toString().trim();
+    final nameLower = rawName.toLowerCase();
+
+    if (rawCat == 'oil_change' ||
+        rawCat.contains('oil') ||
+        (rawCat.isEmpty && nameLower.contains('oil'))) {
+      return (key: 'oil_change', label: 'Oil Change');
+    }
+    if (rawCat == 'smoke_test' ||
+        rawCat == 'pollution' ||
+        rawCat.contains('smoke') ||
+        rawCat.contains('pollution') ||
+        (rawCat.isEmpty &&
+            (nameLower.contains('smoke') || nameLower.contains('pollution')))) {
+      return (key: 'smoke_test', label: 'Smoke Test');
+    }
+    if (rawCat == 'auto_insurance' ||
+        rawCat == 'insurance' ||
+        rawCat.contains('insurance') ||
+        (rawCat.isEmpty && nameLower.contains('insurance'))) {
+      return (key: 'auto_insurance', label: 'Insurance');
+    }
+    if (rawCat == 'alignment' ||
+        rawCat == 'wheel_balancing' ||
+        rawCat.contains('align') ||
+        rawCat.contains('wheel') ||
+        (rawCat.isEmpty &&
+            (nameLower.contains('align') || nameLower.contains('wheel')))) {
+      return (key: 'wheel_alignment', label: 'Wheel Alignment');
+    }
+    if (rawCat == 'tyre_change' ||
+        rawCat.contains('tyre') ||
+        (rawCat.isEmpty && nameLower.contains('tyre'))) {
+      return (key: 'tyre_change', label: 'Tyre Change');
+    }
+    if (rawCat.isNotEmpty) {
+      final formatted = rawCat
+          .split('_')
+          .where((w) => w.isNotEmpty)
+          .map((w) => w[0].toUpperCase() + w.substring(1))
+          .join(' ');
+      return (key: rawCat, label: formatted);
+    }
+    if (rawName.isNotEmpty) {
+      return (key: 'name:$nameLower', label: rawName);
+    }
+    return (key: 'other', label: 'Other');
+  }
+
+  List<({String key, String label, int count})> _buildReminderCategoryOptions(
+    List<dynamic> plans,
+  ) {
+    final counts = <String, int>{};
+    final labels = <String, String>{};
+    for (final p in plans) {
+      final cat = _resolveReminderCategory(p);
+      counts[cat.key] = (counts[cat.key] ?? 0) + 1;
+      labels.putIfAbsent(cat.key, () => cat.label);
+    }
+    final items = counts.entries
+        .map((e) => (key: e.key, label: labels[e.key]!, count: e.value))
+        .toList()
+      ..sort((a, b) => a.label.compareTo(b.label));
+    return [
+      (key: 'all', label: 'All Categories', count: plans.length),
+      ...items,
+    ];
+  }
+
+  List<dynamic> _filteredReminderPlans({String? categoryKey}) {
     final query = _reminderSearchController.text.trim().toLowerCase();
+    final activeCategory = categoryKey ?? _selectedReminderCategoryNotifier.value;
     final plans = _reminderPlansNotifier.value;
-    if (query.isEmpty) return plans;
+
     return plans.where((p) {
+      if (activeCategory != 'all' &&
+          _resolveReminderCategory(p).key != activeCategory) {
+        return false;
+      }
+      if (query.isEmpty) return true;
       final name = (p['customer_name'] ?? '').toString().toLowerCase();
       final phone = (p['customer_phone'] ?? '').toString().toLowerCase();
       final vehicleNum = (p['vehicle_number'] ?? '').toString().toLowerCase();
@@ -1399,16 +1492,29 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
   Widget _buildRemindersTab(BuildContext context) {
     final broadcastProvider = context.watch<BroadcastProvider>();
     final selectedReminderIds = broadcastProvider.selectedReminderIds;
+    final hasWhatsAppSetting = broadcastProvider.hasWhatsAppSetting;
 
     return ValueListenableBuilder<List<dynamic>>(
       valueListenable: _reminderPlansNotifier,
       builder: (context, reminderPlans, child) {
-        final filteredPlans = _filteredReminderPlans();
-        final allSelected =
-            filteredPlans.isNotEmpty &&
-            filteredPlans.every(
-              (p) => selectedReminderIds.contains(p['id']?.toString()),
+        return ValueListenableBuilder<String>(
+          valueListenable: _selectedReminderCategoryNotifier,
+          builder: (context, selectedCategory, _) {
+            final categoryOptions = _buildReminderCategoryOptions(reminderPlans);
+            final effectiveCategory =
+                categoryOptions.any((c) => c.key == selectedCategory)
+                    ? selectedCategory
+                    : 'all';
+            final filteredPlans = _filteredReminderPlans(
+              categoryKey: effectiveCategory,
             );
+            final unsentFilteredPlans =
+                filteredPlans.where((p) => p['is_sent'] != true).toList();
+            final allSelected =
+                unsentFilteredPlans.isNotEmpty &&
+                unsentFilteredPlans.every(
+                  (p) => selectedReminderIds.contains(p['id']?.toString()),
+                );
 
         return Column(
           children: [
@@ -1420,11 +1526,17 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
                 valueListenable: _selectedReminderDateNotifier,
                 builder: (context, selectedReminderDate, child) {
                   final now = DateTime.now();
+                  final yesterday = now.subtract(const Duration(days: 1));
                   final isTodaySelected =
                       selectedReminderDate.year == now.year &&
                       selectedReminderDate.month == now.month &&
                       selectedReminderDate.day == now.day;
-                  final isCustomDateSelected = !isTodaySelected;
+                  final isYesterdaySelected =
+                      selectedReminderDate.year == yesterday.year &&
+                      selectedReminderDate.month == yesterday.month &&
+                      selectedReminderDate.day == yesterday.day;
+                  final isCustomDateSelected =
+                      !isTodaySelected && !isYesterdaySelected;
 
                   final formattedCustomDate =
                       "${selectedReminderDate.day.toString().padLeft(2, '0')}/${selectedReminderDate.month.toString().padLeft(2, '0')}/${selectedReminderDate.year}";
@@ -1474,16 +1586,16 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
                                 children: [
                                   Icon(
                                     Icons.today,
-                                    size: 14.r,
+                                    size: 13.r,
                                     color: isTodaySelected
                                         ? Colors.white
                                         : const Color(0xFF64748B),
                                   ),
-                                  const SizedBox(width: 5),
+                                  const SizedBox(width: 4),
                                   Text(
                                     context.tr('Today'),
                                     style: GoogleFonts.inter(
-                                      fontSize: 12.sp,
+                                      fontSize: 11.sp,
                                       fontWeight: isTodaySelected
                                           ? FontWeight.w700
                                           : FontWeight.w600,
@@ -1497,7 +1609,71 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 4),
+
+                        // Yesterday Pill
+                        Expanded(
+                          child: InkWell(
+                            onTap: () {
+                              final yest = DateTime.now().subtract(
+                                const Duration(days: 1),
+                              );
+                              _selectedReminderDateNotifier.value = yest;
+                              context
+                                  .read<BroadcastProvider>()
+                                  .setSelectedReminderDate(yest);
+                              _fetchReminderPlans(context);
+                            },
+                            borderRadius: BorderRadius.circular(9),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 180),
+                              padding: const EdgeInsets.symmetric(vertical: 9),
+                              decoration: BoxDecoration(
+                                color: isYesterdaySelected
+                                    ? const Color(0xFF000080)
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(9),
+                                boxShadow: isYesterdaySelected
+                                    ? [
+                                        BoxShadow(
+                                          color: const Color(
+                                            0xFF000080,
+                                          ).withValues(alpha: 0.2),
+                                          blurRadius: 6,
+                                          offset: const Offset(0, 2),
+                                        ),
+                                      ]
+                                    : [],
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                    Icons.history,
+                                    size: 13.r,
+                                    color: isYesterdaySelected
+                                        ? Colors.white
+                                        : const Color(0xFF64748B),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    context.tr('Yesterday'),
+                                    style: GoogleFonts.inter(
+                                      fontSize: 11.sp,
+                                      fontWeight: isYesterdaySelected
+                                          ? FontWeight.w700
+                                          : FontWeight.w600,
+                                      color: isYesterdaySelected
+                                          ? Colors.white
+                                          : const Color(0xFF64748B),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
 
                         // Select Date Pill
                         Expanded(
@@ -1629,6 +1805,63 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
                     ),
                   ),
                   const SizedBox(height: 8),
+                  // Category Filter Dropdown
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        value: effectiveCategory,
+                        isExpanded: true,
+                        icon: const Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          color: Color(0xFF475569),
+                        ),
+                        borderRadius: BorderRadius.circular(12),
+                        style: GoogleFonts.inter(
+                          fontSize: 12.5.sp,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF0F172A),
+                        ),
+                        items: categoryOptions.map((cat) {
+                          return DropdownMenuItem<String>(
+                            value: cat.key,
+                            child: Row(
+                              children: [
+                                Icon(
+                                  cat.key == 'all'
+                                      ? Icons.filter_list_rounded
+                                      : Icons.category_outlined,
+                                  size: 16.r,
+                                  color: const Color(0xFF000080),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    cat.key == 'all'
+                                        ? '${context.tr("All Categories")} (${cat.count})'
+                                        : '${context.tr(cat.label)} (${cat.count})',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                        onChanged: (val) {
+                          if (val == null) return;
+                          _selectedReminderCategoryNotifier.value = val;
+                          context
+                              .read<BroadcastProvider>()
+                              .clearReminderSelections();
+                        },
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
@@ -1675,51 +1908,80 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
                           ],
                         ],
                       ),
-                      InkWell(
-                        onTap: () {
-                          if (allSelected) {
-                            context
-                                .read<BroadcastProvider>()
-                                .clearReminderSelections();
-                          } else {
-                            context
-                                .read<BroadcastProvider>()
-                                .selectAllReminders(filteredPlans);
-                          }
-                        },
-                        child: Row(
-                          children: [
-                            Text(
-                              context.tr('Select All'),
-                              style: GoogleFonts.inter(
-                                fontSize: 12.sp,
-                                fontWeight: FontWeight.w600,
-                                color: const Color(0xFF000080),
+                      if (hasWhatsAppSetting && unsentFilteredPlans.isNotEmpty)
+                        InkWell(
+                          onTap: () {
+                            if (allSelected) {
+                              context
+                                  .read<BroadcastProvider>()
+                                  .clearReminderSelections();
+                            } else {
+                              context
+                                  .read<BroadcastProvider>()
+                                  .selectAllReminders(unsentFilteredPlans);
+                            }
+                          },
+                          child: Row(
+                            children: [
+                              Text(
+                                context.tr('Select All'),
+                                style: GoogleFonts.inter(
+                                  fontSize: 12.sp,
+                                  fontWeight: FontWeight.w600,
+                                  color: const Color(0xFF000080),
+                                ),
                               ),
-                            ),
-                            Checkbox(
-                              value: allSelected,
-                              onChanged: (val) {
-                                if (val == true) {
-                                  context
-                                      .read<BroadcastProvider>()
-                                      .selectAllReminders(filteredPlans);
-                                } else {
-                                  context
-                                      .read<BroadcastProvider>()
-                                      .clearReminderSelections();
-                                }
-                              },
-                              activeColor: const Color(0xFF000080),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(4),
+                              Checkbox(
+                                value: allSelected,
+                                onChanged: (val) {
+                                  if (val == true) {
+                                    context
+                                        .read<BroadcastProvider>()
+                                        .selectAllReminders(unsentFilteredPlans);
+                                  } else {
+                                    context
+                                        .read<BroadcastProvider>()
+                                        .clearReminderSelections();
+                                  }
+                                },
+                                activeColor: const Color(0xFF000080),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
                     ],
                   ),
+                  if (!hasWhatsAppSetting) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF3C7),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFFDE68A)),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.info_outline, size: 15.r, color: const Color(0xFF92400E)),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              context.tr('WhatsApp API not configured. Use WhatsApp Chat to send individually.'),
+                              style: GoogleFonts.inter(
+                                fontSize: 11.sp,
+                                fontWeight: FontWeight.w600,
+                                color: const Color(0xFF92400E),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1777,22 +2039,33 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
                     itemCount: filteredPlans.length,
                     itemBuilder: (context, index) {
                       final plan = filteredPlans[index];
-                      return _reminderCardTile(context, plan);
+                      return _reminderCardTile(
+                        context,
+                        plan,
+                        hasWhatsAppSetting: hasWhatsAppSetting,
+                      );
                     },
                   );
                 },
               ),
             ),
 
-            // ── 4. Floating Footer Action Bar ───────────────────────────
-            _buildRemindersSendBar(context),
+            // ── 4. Floating Footer Action Bar (Only when WhatsApp API configured) ──
+            if (hasWhatsAppSetting)
+              _buildRemindersSendBar(context),
           ],
+        );
+          },
         );
       },
     );
   }
 
-  Widget _reminderCardTile(BuildContext context, dynamic plan) {
+  Widget _reminderCardTile(
+    BuildContext context,
+    dynamic plan, {
+    bool hasWhatsAppSetting = false,
+  }) {
     final broadcastProvider = context.watch<BroadcastProvider>();
     final selectedReminderIds = broadcastProvider.selectedReminderIds;
     final planId = (plan['id'] ?? '').toString();
@@ -1862,18 +2135,21 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
                   padding: const EdgeInsets.fromLTRB(8, 10, 12, 8),
                   child: Row(
                     children: [
-                      Checkbox(
-                        value: isSelected,
-                        activeColor: const Color(0xFF000080),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        onChanged: (val) {
-                          context
-                              .read<BroadcastProvider>()
-                              .toggleReminderSelection(planId);
-                        },
-                      ),
+                      if (hasWhatsAppSetting && !isSent)
+                        Checkbox(
+                          value: isSelected,
+                          activeColor: const Color(0xFF000080),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          onChanged: (val) {
+                            context
+                                .read<BroadcastProvider>()
+                                .toggleReminderSelection(planId);
+                          },
+                        )
+                      else
+                        const SizedBox(width: 6),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2134,56 +2410,56 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
-
-                      // Send API Button
-                      Expanded(
-                        child: InkWell(
-                          onTap: isSendingSingle
-                              ? null
-                              : () => _sendSingleReminder(context, plan),
-                          borderRadius: BorderRadius.circular(8),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF000080),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Center(
-                              child: isSendingSingle
-                                  ? SizedBox(
-                                      width: 14.r,
-                                      height: 14.r,
-                                      child: const CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: Colors.white,
-                                      ),
-                                    )
-                                  : Row(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.center,
-                                      children: [
-                                        Icon(
-                                          Icons.send_outlined,
-                                          size: 14.r,
+                      // Send API Button (only when WhatsApp API settings exist & unsent)
+                      if (hasWhatsAppSetting && !isSent) ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: InkWell(
+                            onTap: isSendingSingle
+                                ? null
+                                : () => _sendSingleReminder(context, plan),
+                            borderRadius: BorderRadius.circular(8),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF000080),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Center(
+                                child: isSendingSingle
+                                    ? SizedBox(
+                                        width: 14.r,
+                                        height: 14.r,
+                                        child: const CircularProgressIndicator(
+                                          strokeWidth: 2,
                                           color: Colors.white,
                                         ),
-                                        const SizedBox(width: 4),
-                                        Text(
-                                          context.tr('Send'),
-                                          style: GoogleFonts.inter(
-                                            fontSize: 11.sp,
-                                            fontWeight: FontWeight.w700,
+                                      )
+                                    : Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          Icon(
+                                            Icons.send_outlined,
+                                            size: 14.r,
                                             color: Colors.white,
                                           ),
-                                        ),
-                                      ],
-                                    ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            context.tr('Send'),
+                                            style: GoogleFonts.inter(
+                                              fontSize: 11.sp,
+                                              fontWeight: FontWeight.w700,
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
+                      ],
 
                       // Mark Sent Action Button
                       // InkWell(
@@ -2241,11 +2517,13 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
           valueListenable: _isSendingBulkRemindersNotifier,
           builder: (context, isSendingBulkReminders, child) {
             final hasSelection = selectedReminderIds.isNotEmpty;
+            final isEnabled = hasSelection && !isSendingBulkReminders;
+            final btnLabel = hasSelection
+                ? "${context.tr('Send Selected')} (${selectedReminderIds.length})"
+                : context.tr('Select reminders to send');
 
             return ElevatedButton.icon(
-              onPressed: hasSelection && !isSendingBulkReminders
-                  ? () => _sendBulkReminders(context)
-                  : null,
+              onPressed: isEnabled ? () => _sendBulkReminders(context) : null,
               icon: isSendingBulkReminders
                   ? SizedBox(
                       width: 18.r,
@@ -2256,14 +2534,14 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
                       ),
                     )
                   : Icon(
-                      Icons.send_and_archive,
+                      hasSelection
+                          ? Icons.send_and_archive
+                          : Icons.check_box_outlined,
                       color: Colors.white,
                       size: 18.r,
                     ),
               label: Text(
-                hasSelection
-                    ? "${context.tr('Send Selected')} (${selectedReminderIds.length})"
-                    : context.tr('Select Reminders to Send'),
+                btnLabel,
                 style: GoogleFonts.inter(
                   fontWeight: FontWeight.w700,
                   fontSize: 14.sp,

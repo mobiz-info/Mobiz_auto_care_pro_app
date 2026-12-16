@@ -139,7 +139,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   borderRadius: BorderRadius.circular(16.r),
                   child: Image.asset(
                     ApiService.appIconPath,
-                    width: 100.w,
+                    width: 150.w,
                     height: 80.h,
                     fit: BoxFit.cover,
                   ),

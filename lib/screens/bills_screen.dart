@@ -264,12 +264,17 @@ class _BillsScreenState extends State<BillsScreen> {
   Future<pw.Document> _generateInvoicePdf(BuildContext context, Map<String, dynamic> inv) async {
     final fontData = await rootBundle.load('assets/fonts/NotoSans-Regular.ttf');
     final notoFont = pw.Font.ttf(fontData);
+    pw.Font? arabicFont;
+    try {
+      arabicFont = await PdfGoogleFonts.notoSansArabicRegular();
+    } catch (_) {}
 
     final pdf = pw.Document(
       title: inv['invoice_number']?.toString() ?? 'Invoice',
       theme: pw.ThemeData.withFont(
         base: notoFont,
         bold: notoFont,
+        fontFallback: [if (arabicFont != null) arabicFont],
       ),
     );
     final services = inv['services'] as List<dynamic>? ?? [];
@@ -286,6 +291,7 @@ class _BillsScreenState extends State<BillsScreen> {
         'rate': _fmt(rate),
         'net': _fmt(net),
         'raw_rate': rate,
+        'raw_net': net,
       });
     }
     for (final t in tradingItems) {
@@ -301,8 +307,13 @@ class _BillsScreenState extends State<BillsScreen> {
         'rate': _fmt(rate),
         'net': _fmt(net),
         'raw_rate': rate,
+        'raw_net': net,
       });
     }
+    final double itemsTableSum = allItems.fold<double>(
+      0.0,
+      (sum, item) => sum + _toDouble(item['raw_net'], 0.0),
+    );
     // Sort services/items in PDF from price high to low
     allItems.sort((a, b) {
       final rateA = _toDouble(a['raw_rate'], 0.0);
@@ -312,7 +323,9 @@ class _BillsScreenState extends State<BillsScreen> {
 
     pw.ImageProvider? logoImage;
     try {
-      final logoUrl = inv['company_logo'] as String? ?? '';
+      final branchLogoUrl = (inv['branch_logo'] ?? '').toString().trim();
+      final compLogoUrl = (inv['company_logo'] ?? '').toString().trim();
+      final logoUrl = branchLogoUrl.isNotEmpty ? branchLogoUrl : compLogoUrl;
       if (logoUrl.isNotEmpty) {
         final response = await http.get(Uri.parse(logoUrl));
         if (response.statusCode == 200) {
@@ -345,7 +358,6 @@ class _BillsScreenState extends State<BillsScreen> {
         ? invBranch
         : (authBranch.isNotEmpty ? authBranch : 'our service');
 
-    final companyName = context.read<AuthProvider>().companyName ?? 'Mobiz Autocare Pro';
     final branchAddress = inv['branch_address']?.toString() ?? '';
     final branchPhone = inv['branch_phone']?.toString() ?? '';
     final branchEmail = inv['branch_email']?.toString() ?? '';
@@ -362,6 +374,41 @@ class _BillsScreenState extends State<BillsScreen> {
     final bool showVehicleFuelType = customisation['show_vehicle_fuel_type'] != false;
     final bool showVehicleWheelType = customisation['show_vehicle_wheel_type'] != false;
     final bool showVehicleEmissionStd = customisation['show_vehicle_emission_std'] != false;
+    final String googleReviewUrl = (customisation['google_review_url'] ?? '').toString().trim();
+    final String pdfHeaderNameMode = (customisation['pdf_header_name_mode'] ?? 'business_name').toString().trim();
+    final String pdfFooterTerms = (customisation['pdf_footer_terms'] ?? '').toString().trim();
+    final String pdfFooterTermsArabic = (customisation['pdf_footer_terms_arabic'] ?? '').toString().trim();
+    final bool enableInvoiceSignatures = customisation['enable_invoice_signatures'] == true;
+
+    pw.ImageProvider? supervisorSigImage;
+    pw.ImageProvider? customerSigImage;
+    if (enableInvoiceSignatures) {
+      try {
+        final supUrl = (inv['supervisor_signature_url'] ?? '').toString().trim();
+        if (supUrl.isNotEmpty) {
+          final resp = await http.get(Uri.parse(supUrl));
+          if (resp.statusCode == 200) {
+            supervisorSigImage = pw.MemoryImage(resp.bodyBytes);
+          }
+        }
+      } catch (_) {}
+      try {
+        final custUrl = (inv['customer_signature_url'] ?? '').toString().trim();
+        if (custUrl.isNotEmpty) {
+          final resp = await http.get(Uri.parse(custUrl));
+          if (resp.statusCode == 200) {
+            customerSigImage = pw.MemoryImage(resp.bodyBytes);
+          }
+        }
+      } catch (_) {}
+    }
+    final String branchBusinessName = (inv['branch_business_name'] ?? '').toString().trim();
+    final String branchRegionalName = (inv['branch_business_regional_name'] ?? '').toString().trim();
+    final String resolvedHeaderName = pdfHeaderNameMode == 'regional_name'
+        ? (branchRegionalName.isNotEmpty
+            ? branchRegionalName
+            : (branchBusinessName.isNotEmpty ? branchBusinessName : branchName))
+        : (branchBusinessName.isNotEmpty ? branchBusinessName.toUpperCase() : branchName.toUpperCase());
 
     final String rawCompanyTrn = (inv['company_trn'] ?? inv['branch_gst'] ?? branchGst).toString().trim();
     final String companyTrn = rawCompanyTrn.replaceAll(RegExp(r'^(TRN\s*:\s*|TRN\s*)', caseSensitive: false), '').trim();
@@ -411,10 +458,8 @@ class _BillsScreenState extends State<BillsScreen> {
                       child: pw.Column(
                         crossAxisAlignment: pw.CrossAxisAlignment.start,
                         children: [
-                          pw.Text(companyName.toUpperCase(),
-                              style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold, color: PdfColors.indigo900)),
-                          pw.Text(branchName,
-                              style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold, color: PdfColors.grey900)),
+                          pw.Text(resolvedHeaderName,
+                              style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold, color: PdfColors.indigo900)),
                           if (cleanBranchAddress.isNotEmpty)
                             pw.Text(cleanBranchAddress, style: pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
                           if (branchPhone.isNotEmpty)
@@ -437,7 +482,7 @@ class _BillsScreenState extends State<BillsScreen> {
                       (double.tryParse(inv['tax_amount']?.toString() ?? '0') ?? 0.0) > 0
                           ? 'TAX INVOICE'
                           : (nonTaxTitle.isNotEmpty ? nonTaxTitle : 'PROFORMA INVOICE'),
-                      style: pw.TextStyle(fontSize: 20, fontWeight: pw.FontWeight.bold, color: PdfColors.indigo900)),
+                      style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold, color: PdfColors.indigo900)),
                   if (companyTrn.isNotEmpty) ...[
                     pw.SizedBox(height: 2),
                     pw.Text('TRN: $companyTrn',
@@ -535,20 +580,52 @@ class _BillsScreenState extends State<BillsScreen> {
           // Totals
           pw.Container(
             alignment: pw.Alignment.centerRight,
-            child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.end, children: [
-              pw.Text('Subtotal:  $symbol${_fmt(inv['subtotal'])}', style: pw.TextStyle(fontSize: 9.5)),
-              if ((double.tryParse(inv['discount']?.toString() ?? '0') ?? 0) > 0)
-                pw.Text('Discount:  -$symbol${_fmt(inv['discount'])}', style: pw.TextStyle(fontSize: 9.5, color: PdfColors.green700)),
-              pw.Text('Tax:       $symbol${_fmt(inv['tax_amount'])}', style: pw.TextStyle(fontSize: 9.5)),
-              if (paymentMode.isNotEmpty)
-                pw.Text('Payment Mode:  $paymentMode', style: pw.TextStyle(fontSize: 9.5, color: PdfColors.grey700)),
-              pw.Container(width: 160, child: pw.Divider()),
-              pw.Text('Total:     $symbol${_fmt(inv['total'])}',
-                  style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold, color: PdfColors.indigo900)),
-              pw.SizedBox(height: 3),
-              pw.Text('Collected: $symbol${_fmt(inv['amount_collected'])}',
-                  style: pw.TextStyle(fontSize: 11, color: PdfColors.green700)),
-            ]),
+            child: () {
+              final double invSub = _toDouble(inv['subtotal'], 0.0);
+              final double invDiscount = _toDouble(inv['discount'], 0.0);
+              final double invTax = _toDouble(inv['tax_amount'], 0.0);
+              final double invTotal = _toDouble(inv['total'], 0.0);
+              final double amtBeforeTax = (invTotal - invTax).clamp(0.0, double.infinity);
+              final bool isCustInclusive = customisation['is_tax_inclusive'] == true;
+              final bool isInclusiveCalc = invTax > 0 &&
+                  (isCustInclusive || itemsTableSum > invSub + 0.05) &&
+                  itemsTableSum > 0;
+              final double displaySubtotal = isInclusiveCalc ? itemsTableSum : invSub;
+              final double displayDiscount = isInclusiveCalc
+                  ? (invDiscount > 0 ? (itemsTableSum - invTotal).clamp(0.0, double.infinity) : 0.0)
+                  : invDiscount;
+              return pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.end, children: [
+                if (invTax > 0) ...[
+                  if (displayDiscount > 0) ...[
+                    pw.Text(
+                      '${isInclusiveCalc ? 'Subtotal (Incl. Tax)' : 'Subtotal'}:  $symbol${_fmt(displaySubtotal)}',
+                      style: pw.TextStyle(fontSize: 9.5),
+                    ),
+                    pw.Text(
+                      'Discount:  -$symbol${_fmt(displayDiscount)}',
+                      style: pw.TextStyle(fontSize: 9.5, color: PdfColors.green700),
+                    ),
+                  ],
+                  pw.Text('Amount Before Tax:  $symbol${_fmt(amtBeforeTax)}', style: pw.TextStyle(fontSize: 9.5)),
+                  pw.Text(
+                    '${isInclusiveCalc ? 'Tax Amount (Incl.)' : 'Tax Amount'}:  $symbol${_fmt(inv['tax_amount'])}',
+                    style: pw.TextStyle(fontSize: 9.5),
+                  ),
+                ] else ...[
+                  pw.Text('Subtotal:  $symbol${_fmt(inv['subtotal'])}', style: pw.TextStyle(fontSize: 9.5)),
+                  if (invDiscount > 0)
+                    pw.Text('Discount:  -$symbol${_fmt(inv['discount'])}', style: pw.TextStyle(fontSize: 9.5, color: PdfColors.green700)),
+                ],
+                if (paymentMode.isNotEmpty)
+                  pw.Text('Payment Mode:  $paymentMode', style: pw.TextStyle(fontSize: 9.5, color: PdfColors.grey700)),
+                pw.Container(width: 160, child: pw.Divider()),
+                pw.Text('Total:     $symbol${_fmt(inv['total'])}',
+                    style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold, color: PdfColors.indigo900)),
+                pw.SizedBox(height: 3),
+                pw.Text('Collected: $symbol${_fmt(inv['amount_collected'])}',
+                    style: pw.TextStyle(fontSize: 11, color: PdfColors.green700)),
+              ]);
+            }(),
           ),
           // Remarks / Notes
           if ((inv['remarks']?.toString() ?? '').trim().isNotEmpty) ...[
@@ -569,7 +646,7 @@ class _BillsScreenState extends State<BillsScreen> {
               child: pw.Column(
                 crossAxisAlignment: pw.CrossAxisAlignment.start,
                 children: [
-                  pw.Text('REMARKS / NOTES',
+                  pw.Text('NOTES',
                       style: pw.TextStyle(
                           fontSize: 8,
                           fontWeight: pw.FontWeight.bold,
@@ -578,6 +655,125 @@ class _BillsScreenState extends State<BillsScreen> {
                   pw.SizedBox(height: 3),
                   pw.Text(inv['remarks'].toString().trim(),
                       style: pw.TextStyle(fontSize: 8.5, color: PdfColors.grey800)),
+                ],
+              ),
+            ),
+          ],
+          if (pdfFooterTerms.isNotEmpty || pdfFooterTermsArabic.isNotEmpty) ...[
+            pw.SizedBox(height: 10),
+            pw.Container(
+              width: double.infinity,
+              padding: const pw.EdgeInsets.all(8),
+              decoration: pw.BoxDecoration(
+                color: PdfColors.white,
+                border: pw.Border.all(color: PdfColors.grey300, width: 0.6),
+                borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
+              ),
+              child: pw.Row(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  if (pdfFooterTerms.isNotEmpty)
+                    pw.Expanded(
+                      child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          pw.Text('TERMS & CONDITIONS',
+                              style: pw.TextStyle(
+                                  fontSize: 8,
+                                  fontWeight: pw.FontWeight.bold,
+                                  color: PdfColors.grey700,
+                                  letterSpacing: 0.5)),
+                          pw.SizedBox(height: 3),
+                          pw.Text(pdfFooterTerms,
+                              style: pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
+                        ],
+                      ),
+                    ),
+                  if (pdfFooterTerms.isNotEmpty && pdfFooterTermsArabic.isNotEmpty)
+                    pw.Container(
+                      width: 1,
+                      margin: const pw.EdgeInsets.symmetric(horizontal: 10),
+                      color: PdfColors.grey300,
+                    ),
+                  if (pdfFooterTermsArabic.isNotEmpty)
+                    pw.Expanded(
+                      child: pw.Directionality(
+                        textDirection: pw.TextDirection.rtl,
+                        child: pw.Column(
+                          crossAxisAlignment: pw.CrossAxisAlignment.end,
+                          children: [
+                            pw.Text('الشروط والأحكام',
+                                textDirection: pw.TextDirection.rtl,
+                                style: pw.TextStyle(
+                                    fontSize: 8.5,
+                                    fontWeight: pw.FontWeight.bold,
+                                    color: PdfColors.grey700)),
+                            pw.SizedBox(height: 3),
+                            pw.Text(pdfFooterTermsArabic,
+                                textDirection: pw.TextDirection.rtl,
+                                textAlign: pw.TextAlign.right,
+                                style: pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+          if (enableInvoiceSignatures) ...[
+            pw.SizedBox(height: 10),
+            pw.Container(
+              width: double.infinity,
+              padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: pw.BoxDecoration(
+                color: PdfColors.grey50,
+                border: pw.Border.all(color: PdfColors.grey300, width: 0.6),
+                borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
+              ),
+              child: pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: pw.CrossAxisAlignment.end,
+                children: [
+                  pw.Expanded(
+                    child: pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.center,
+                      children: [
+                        pw.Container(
+                          height: 40,
+                          alignment: pw.Alignment.bottomCenter,
+                          child: supervisorSigImage != null
+                              ? pw.Image(supervisorSigImage, height: 38, fit: pw.BoxFit.contain)
+                              : pw.SizedBox(),
+                        ),
+                        pw.SizedBox(height: 3),
+                        pw.Container(width: 140, height: 0.8, color: PdfColors.grey500),
+                        pw.SizedBox(height: 2),
+                        pw.Text('Supervisor Signature',
+                            style: pw.TextStyle(fontSize: 7.5, fontWeight: pw.FontWeight.bold, color: PdfColors.grey800)),
+                      ],
+                    ),
+                  ),
+                  pw.SizedBox(width: 24),
+                  pw.Expanded(
+                    child: pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.center,
+                      children: [
+                        pw.Container(
+                          height: 40,
+                          alignment: pw.Alignment.bottomCenter,
+                          child: customerSigImage != null
+                              ? pw.Image(customerSigImage, height: 38, fit: pw.BoxFit.contain)
+                              : pw.SizedBox(),
+                        ),
+                        pw.SizedBox(height: 3),
+                        pw.Container(width: 140, height: 0.8, color: PdfColors.grey500),
+                        pw.SizedBox(height: 2),
+                        pw.Text('Customer Signature',
+                            style: pw.TextStyle(fontSize: 7.5, fontWeight: pw.FontWeight.bold, color: PdfColors.grey800)),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -591,12 +787,44 @@ class _BillsScreenState extends State<BillsScreen> {
                 crossAxisAlignment: pw.CrossAxisAlignment.start,
                 children: [
                   pw.Text('Thank you for choosing $branchName',
-                      style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold, color: PdfColors.indigo900)),
+                      style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold, color: PdfColors.indigo900)),
                   pw.SizedBox(height: 3),
                   pw.Text('Powered by Mobiz Technologies',
                       style: pw.TextStyle(fontSize: 8.5, color: PdfColors.grey500)),
                 ],
               ),
+              if (googleReviewUrl.isNotEmpty)
+                pw.UrlLink(
+                  destination: googleReviewUrl,
+                  child: pw.Container(
+                    padding: const pw.EdgeInsets.all(5),
+                    decoration: pw.BoxDecoration(
+                      border: pw.Border.all(color: PdfColors.grey300, width: 0.7),
+                      borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
+                      color: PdfColors.white,
+                    ),
+                    child: pw.Column(
+                      mainAxisSize: pw.MainAxisSize.min,
+                      children: [
+                        pw.BarcodeWidget(
+                          barcode: pw.Barcode.qrCode(),
+                          data: googleReviewUrl,
+                          width: 48,
+                          height: 48,
+                        ),
+                        pw.SizedBox(height: 3),
+                        pw.Text(
+                          'Please rate us',
+                          style: pw.TextStyle(
+                            fontSize: 6.5,
+                            fontWeight: pw.FontWeight.bold,
+                            color: PdfColors.indigo900,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               pw.Column(
                 crossAxisAlignment: pw.CrossAxisAlignment.center,
                 children: [
